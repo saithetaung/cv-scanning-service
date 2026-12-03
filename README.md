@@ -87,6 +87,16 @@ The first release is **heuristic**. Real-world handwritten table recognition dep
 
 ## File retention
 
+Batch status responses include `elapsed_seconds`: wall time from queue creation
+until the last document finishes (or time elapsed so far while running). Each
+document includes `timing.queue_wait_seconds`, `timing.processing_seconds`, and
+`timing.total_seconds`. Processing includes PDF rendering, Textract throttling,
+requests/retries, normalization, and result storage. Upload transfer and validation
+are excluded. Document timings describe the latest attempt after retry or recovery;
+batch elapsed time remains measured from the original queue creation. Historical
+jobs without recorded timestamps return `null` for unavailable timings. Restart
+both API and worker after updating to apply the automatic SQLite migration.
+
 By default, original PDFs and normalized extraction results are retained in `CV_DATA_DIR` until cleanup. No automatic deletion happens during normal operation. To delete finished batches **older than 72 hours**, after UI confirms an appropriate retention policy, schedule:
 
 ```powershell

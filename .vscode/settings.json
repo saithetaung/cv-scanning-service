@@ -1,0 +1,4 @@
+{
+  "python.defaultInterpreterPath": "${workspaceFolder}/.venv-cv/Scripts/python.exe",
+  "python.terminal.useEnvFile": true
+}

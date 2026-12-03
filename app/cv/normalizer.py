@@ -16,9 +16,9 @@ PERSONAL={
 'dob':['date of birth','dob'], 'placeOfBirth':['place of birth'],
 'status':['married or single','marital status','married/single'],
 'presentAddress':['present address','address'], 'height':['height','inch height','height in inches','height inch','height inches'],
-'waist':['waist'],'weight':['weight','inch weight','inch weigth'],'noOfChild':['no of children','number of children'],
+'waist':['waist'],'weight':['weight','inch weight','inch weigth','weigth'],'noOfChild':['no of children','number of children'],
 'clothesSize':['clothes size','cloth size'],'shoeSize':['shoes size','shoe size'],
-'bmi':['bmi','b m i-'],'bp':['blood pressure','bp'],
+'bmi':['bmi','b m i'],'bp':['blood pressure','bp'],
 'nameOfSchool':['name of school','school name'],
 'nameOfUniversity':['name of university','university'],
 'course':['course'], 'academicYear':['academic year'],
@@ -71,6 +71,21 @@ def number(value):
     try:return float(text) if text else str(value)
     except ValueError:return str(value)
 
+def license_number(value):
+    """Collapse repeated OCR tokens or whole sequences within one license number."""
+    if not value:return None
+    tokens=str(value).split()
+    # Handle interleaved OCR copies such as DKPO DKPO 59123 59123.
+    tokens=[token for ix,token in enumerate(tokens)
+            if ix == 0 or token != tokens[ix-1]]
+    # Handle whole copies such as DKPO 59123 DKPO 59123.
+    for size in range(1,len(tokens)//2+1):
+        if len(tokens)%size == 0 and tokens == tokens[:size]*(len(tokens)//size):
+            tokens=tokens[:size]
+            break
+    return ' '.join(tokens) or None
+
+
 def _column_key(header, mapping):
     h=clean(header)
     if not h:return None
@@ -121,7 +136,7 @@ def normalize(parsed):
             data['qualifications'].append({'certificateNameId':None,'category':None,
               'qualificationName':q['qualificationName'],'expiration':None,
               'traningDate':date(q.get('traningDate')),'expireDate':date(q.get('expireDate')),
-              'licenseNumber':q.get('licenseNumber'), 'remarks':None,
+              'licenseNumber':license_number(q.get('licenseNumber')), 'remarks':None,
               'certificateAttachOthers':[],'fileUrl':None})
         es=_table_records(table,EXP,3)
         for e in es:
@@ -132,9 +147,19 @@ def normalize(parsed):
             e['totalMonths']=number(e.get('totalMonths')) if e.get('totalMonths') else None
             data['experience'].append({**{'companyName':None,'vesselName':None,'rankPosition':None,'startDate':None,'endDate':None,'area':None,
                 'shipType':None,'kw':None,'grt':None,'remarks':None,'totalMonths':None,'officer':None,'rating':None,'vesselRoute':None},**e})
+    data['passportNo'] = next(
+        (q['licenseNumber'] for q in data['qualifications']
+         if clean(q['qualificationName']) == 'passport' and q['licenseNumber']),
+        data['passportNo'],
+    )
     data['rank']=rank(data['rank'])
     for k in ('dob',):data[k]=date(data[k])
-    for k in ('height','weight','waist','bmi','bp','noOfChild'):
+    # A neighboring unit label can be mistaken for the value of a blank waist.
+    # Require one numeric measurement; return it as a string without the unit.
+    if data['waist'] is not None:
+        waist_match=re.fullmatch(r'\s*(\d+(?:\.\d+)?)\s*(?:inches|inch|in|["\u2033])?\s*', str(data['waist']), re.IGNORECASE)
+        data['waist']=waist_match.group(1) if waist_match else None
+    for k in ('height','weight','bmi','bp','noOfChild'):
         if data[k] is not None:data[k]=number(data[k])
     if data['status']:
         m=clean(data['status'])

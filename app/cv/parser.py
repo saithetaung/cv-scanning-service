@@ -4,9 +4,13 @@ import re
 
 def _child_text(block, lookup):
     words=[]
+    seen_ids=set()
     for rel in block.get('Relationships',[]):
-        if rel['Type']!='CHILD':continue
+        if rel.get('Type')!='CHILD':continue
         for id_ in rel.get('Ids',[]):
+            # References are unique within this block, not across document rows.
+            if id_ in seen_ids:continue
+            seen_ids.add(id_)
             item=lookup.get(id_,{})
             if item.get('BlockType')=='WORD':words.append(item.get('Text',''))
             if item.get('BlockType')=='SELECTION_ELEMENT' and item.get('SelectionStatus')=='SELECTED': words.append('X')

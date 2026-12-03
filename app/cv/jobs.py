@@ -30,23 +30,47 @@ def connect():
     finally: conn.close()
 
 def init():
-    with connect() as db: db.executescript(SCHEMA);db.commit()
+    with connect() as db:
+        db.executescript(SCHEMA)
+        db.execute('BEGIN IMMEDIATE')
+        columns={r['name'] for r in db.execute('PRAGMA table_info(documents)')}
+        for column in ('queued_at','started_at','finished_at'):
+            if column not in columns:
+                db.execute(f'ALTER TABLE documents ADD COLUMN {column} REAL')
+        db.commit()
 
 def create_batch(batch_id, owner_id, files):
     now=time.time()
     with connect() as db:
         with db:
             db.execute('INSERT INTO batches VALUES (?,?,?)',(batch_id,owner_id,now))
-            db.executemany('INSERT INTO documents(document_id,batch_id,filename,updated_at) VALUES (?,?,?,?)',[(i,batch_id,n,now) for i,n in files])
+            db.executemany('INSERT INTO documents(document_id,batch_id,filename,updated_at,queued_at) VALUES (?,?,?,?,?)',[(i,batch_id,n,now,now) for i,n in files])
+
+
+def document_timing(record, now):
+    queued=record['queued_at'];started=record['started_at'];finished=record['finished_at']
+    def seconds(end, start):
+        return round(max(0,end-start),3) if end is not None and start is not None else None
+    return {'queue_wait_seconds':seconds(started if started is not None else now,queued),
+            'processing_seconds':seconds(finished if finished is not None else now,started),
+            'total_seconds':seconds(finished if finished is not None else now,queued)}
 
 def get_batch(batch_id, owner_id):
     with connect() as db:
         b=db.execute('SELECT * FROM batches WHERE batch_id=? AND owner_id=?',(batch_id,owner_id)).fetchone()
         if not b: return None
-        docs=[dict(r) for r in db.execute('SELECT document_id,filename,status,result_id,error FROM documents WHERE batch_id=? ORDER BY rowid',(batch_id,))]
+        docs=[dict(r) for r in db.execute('SELECT document_id,filename,status,result_id,error,queued_at,started_at,finished_at FROM documents WHERE batch_id=? ORDER BY rowid',(batch_id,))]
     counts={s:sum(x['status']==s for x in docs) for s in ('QUEUED','PROCESSING','COMPLETED','FAILED')}
     final='COMPLETED' if counts['COMPLETED']==len(docs) else 'FINISHED_WITH_ERRORS' if counts['COMPLETED']+counts['FAILED']==len(docs) else 'PROCESSING' if counts['PROCESSING'] or counts['COMPLETED'] else 'QUEUED'
-    return {'batch_id':batch_id,'status':final,'total_documents':len(docs),'queued':counts['QUEUED'],'processing':counts['PROCESSING'],'completed':counts['COMPLETED'],'failed':counts['FAILED'],'documents':docs}
+    now=time.time()
+    terminal=final in ('COMPLETED','FINISHED_WITH_ERRORS')
+    finished=[d['finished_at'] for d in docs]
+    end=max(finished) if terminal and all(t is not None for t in finished) else None if terminal else now
+    for doc in docs:
+        doc['timing']=document_timing(doc,now)
+        for column in ('queued_at','started_at','finished_at'):doc.pop(column)
+    return {'batch_id':batch_id,'status':final,'total_documents':len(docs),'queued':counts['QUEUED'],'processing':counts['PROCESSING'],'completed':counts['COMPLETED'],'failed':counts['FAILED'],
+            'elapsed_seconds':round(max(0,end-b['created_at']),3) if end is not None else None,'documents':docs}
 
 def get_result_owner(result_id,owner_id):
     with connect() as db:
@@ -60,20 +84,23 @@ def claim():
         db.execute('BEGIN IMMEDIATE')
         row=db.execute("SELECT document_id,batch_id FROM documents WHERE status='QUEUED' ORDER BY updated_at LIMIT 1").fetchone()
         if row:
-            db.execute("UPDATE documents SET status='PROCESSING', attempts=attempts+1, updated_at=? WHERE document_id=?",(time.time(),row['document_id']))
+            now=time.time()
+            db.execute("UPDATE documents SET status='PROCESSING', attempts=attempts+1, updated_at=?, started_at=?, finished_at=NULL WHERE document_id=?",(now,now,row['document_id']))
         db.commit()
         return dict(row) if row else None
 
 def finish(document_id,result_id=None,error=None):
     with connect() as db:
         with db:
-            db.execute('UPDATE documents SET status=?,result_id=?,error=?,updated_at=? WHERE document_id=?',('FAILED' if error else 'COMPLETED',result_id,error,time.time(),document_id))
+            now=time.time()
+            db.execute('UPDATE documents SET status=?,result_id=?,error=?,updated_at=?,finished_at=? WHERE document_id=?',('FAILED' if error else 'COMPLETED',result_id,error,now,now,document_id))
 
 def recover_interrupted():
     # Run only on startup of the exclusive CV worker, not when the API starts.
     with connect() as db:
         with db:
-            db.execute("UPDATE documents SET status='QUEUED',updated_at=? WHERE status='PROCESSING'",(time.time(),))
+            now=time.time()
+            db.execute("UPDATE documents SET status='QUEUED',updated_at=?,queued_at=?,started_at=NULL,finished_at=NULL WHERE status='PROCESSING'",(now,now))
 
 def retry_document(batch_id, document_id, owner_id):
     with connect() as db:
@@ -82,7 +109,8 @@ def retry_document(batch_id, document_id, owner_id):
                 WHERE d.document_id=? AND d.batch_id=? AND b.owner_id=?''',(document_id,batch_id,owner_id)).fetchone()
             if not r:return 'NOT_FOUND'
             if r['status']!='FAILED':return 'NOT_FAILED'
-            db.execute("UPDATE documents SET status='QUEUED',error=NULL,result_id=NULL,updated_at=? WHERE document_id=?",(time.time(),document_id))
+            now=time.time()
+            db.execute("UPDATE documents SET status='QUEUED',error=NULL,result_id=NULL,updated_at=?,queued_at=?,started_at=NULL,finished_at=NULL WHERE document_id=?",(now,now,document_id))
             return 'QUEUED'
 
 def expired_batches(cutoff):
