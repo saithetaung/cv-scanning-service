@@ -1,0 +1,129 @@
+# cv-scanning-service
+
+## What is included
+
+- `app/cv/api.py`: **separate** FastAPI application (no certificate imports)
+- `app/cv/worker.py`: durable SQLite queue worker (runs as a separate process)
+- `app/cv/storage.py` and `jobs.py`: local persistent PDFs, result JSON, job status
+- `app/cv/pdf_processor.py`: convert multipage PDF to one JPEG per page **in memory**
+- `app/cv/textract.py`: synchronous AWS Textract `AnalyzeDocument` using `TABLES`, `FORMS`, `LAYOUT`
+- `app/cv/parser.py` and `normalizer.py`: table/form mapping, conservative rank alias/fuzzy normalization, preserve original OCR otherwise
+- `tests/cv/test_parser.py`: isolated test cases
+
+The CV service uses local storage and AWS Textract.
+
+## Installation (Windows PowerShell, from existing project root)
+
+1. Open a terminal in the repository root.
+2. Create a virtual environment and install CV-only dependencies:
+
+   ```powershell
+   python -m venv .venv-cv
+   .\.venv-cv\Scripts\Activate.ps1
+   pip install -r requirements-cv.txt
+   ```
+
+3. Authenticate to AWS using your existing terminal login (no access keys or AWS credentials in `.env`):
+
+   ```powershell
+   aws login
+   aws sts get-caller-identity
+   ```
+
+   `boto3` automatically uses the AWS SDK credential provider chain; `botocore[crt]` is included in `requirements-cv.txt` for AWS login support. If you use a named profile, set `AWS_PROFILE` in both terminal sessions. The AWS login credentials must be available to **both** the API process and the CV worker. For deployment use a workload IAM role rather than an interactive login.
+
+   Configure only application settings (not AWS access keys):
+
+   ```powershell
+   $env:CV_DATA_DIR="C:\\crew-cv-data"
+   $env:CV_ALLOWED_ORIGINS="http://localhost:5173"
+   ```
+
+   Seoul (`ap-northeast-2`) is the built-in default region; optionally override with `CV_AWS_REGION`.
+
+   **One or many uploads:** the same `POST /api/v1/cv/batches` endpoint accepts 1–20 PDFs under repeated multipart field name `files`. A single file creates a batch of one; no separate single-upload endpoint is needed.
+
+4. Open **two terminals** in the same project and with the same environment:
+
+   **CV API (port 8001)**
+   ```powershell
+   uvicorn app.cv.api:app --host 127.0.0.1 --port 8001 --reload
+   ```
+
+   **CV worker**
+   ```powershell
+   python -m app.cv.worker run
+   ```
+
+5. Visit `http://127.0.0.1:8001/docs`; or test from PowerShell:
+
+   ```powershell
+   curl.exe -X POST "http://127.0.0.1:8001/api/v1/cv/batches" `
+     -F "files=@C:\\cv\\crew1.pdf" `
+     -F "files=@C:\\cv\\crew2.pdf"
+   ```
+
+   Response: `202 Accepted`, `batch_id`, and `document_id` for each file.
+
+   In Postman, set Authorization to **No Auth**, then select **form-data** in the **Body** tab. Add the key `files`, set its type to **File**, and choose one PDF. Postman sets the multipart Content-Type automatically.
+
+6. Poll `GET /api/v1/cv/batches/{batch_id}` without custom headers. When a document says `COMPLETED`, fetch its `result_id` via `GET /api/v1/cv/results/{result_id}`. Currently, `result_id` is the same opaque UUID as `document_id`.
+
+7. To retry an individual failed document, call `POST /api/v1/cv/batches/{batch_id}/documents/{document_id}/retry`.
+
+## API endpoints
+
+| Method | URL | Purpose |
+|---|---|---|
+| GET | `/health` | CV API availability; certificate app can be down |
+| POST | `/api/v1/cv/batches` | Multipart `files` repeated (up to 20), returns 202 |
+| GET | `/api/v1/cv/batches/{batch_id}` | All document statuses and result IDs |
+| GET | `/api/v1/cv/results/{result_id}` | One CV's normalized JSON for UI review |
+| POST | `/api/v1/cv/batches/{batch_id}/documents/{document_id}/retry` | Retry failed CV only |
+
+Results contain `extractedData` with the supplied UI schema, including `companyCode`, `crewName`, `qualifications`, `experience`. Missing fields are `null`; `imageUrl`, `vesselId`, and unknown certificate IDs are `null`. `traningDate` represents **Date of Issue**, preserving the existing backend typo. Passport, CDC, SID, and other documents are all mapped into `qualifications`.
+
+The first release is **heuristic**. Real-world handwritten table recognition depends on Textract cell segmentation, and some personal fields may need review or manual entry. No accuracy guarantee is implied. It does **not** include a spelling-correction LLM.
+
+## File retention
+
+By default, original PDFs and normalized extraction results are retained in `CV_DATA_DIR` until cleanup. No automatic deletion happens during normal operation. To delete finished batches **older than 72 hours**, after UI confirms an appropriate retention policy, schedule:
+
+```powershell
+python -m app.cv.worker cleanup
+```
+
+Do not run cleanup before users finish review. Adjust `CV_RETENTION_HOURS` as appropriate. The queue metadata and results both reside on the local persistent volume; back up or encrypt it according to your security requirements.
+
+## Production caveats
+
+- **Local access:** The CV API uses a single local workspace. Bind it to `127.0.0.1` for Postman testing. A shared deployment needs authentication and a server-verified tenant identity.
+- **Fault isolation:** CV API and worker are separate processes from `app.api:app` (certificate app), so certificate startup/import failure does not block CV. Do not import `app.api` or certificate OCR modules from `app.cv`.
+- **Queue topology:** Run one dedicated CV worker process per SQLite data directory (a lock prevents duplicate worker instances). The worker uses threads inside the process. For multiple servers, migrate to shared storage and a distributed queue.
+- **AWS TPS:** The module uses a process-local Textract throttle, starting at `CV_TEXTRACT_TPS=1`. Verify Seoul-region account quotas; change only if your granted quota permits. AWS SDK retry may cause a repeated billable request after ambiguous errors.
+- **AWS security:** Ask DevOps for `textract:AnalyzeDocument` in `ap-northeast-2`; no S3 permission is needed for this CV pipeline.
+- **Input:** Enforce ingress/proxy total upload size as well as per-file limit; block malware where applicable. PDFs are rendered in memory into JPEGs sent to Textract; source PDFs remain on disk until deletion.
+- **Operational readiness:** Configure an encrypted persistent volume, monitoring, network egress to Textract, worker supervision/restart, backup policies and HTTPS. Avoid leaking personally identifying values in logs. Workers requeue interrupted documents on restart, which can lead to duplicate Textract billing.
+- **UI review:** This API supplies preliminary OCR results only. User corrections and approved crew data belong to the existing business flow; CV service doesn't save crew records.
+
+## Linux service commands
+
+```bash
+pip install -r requirements-cv.txt
+export CV_DATA_DIR=/var/lib/crew-cv
+uvicorn app.cv.api:app --host 127.0.0.1 --port 8001
+python -m app.cv.worker run
+```
+
+## Tests (no AWS calls)
+
+```bash
+python -m pytest tests/cv -q
+```
+
+## Follow-up before go-live
+
+1. Obtain the backend's authoritative rank enums and optional certificate master data for accurate exact/alias mapping. Current rank list is provisional.
+2. Test actual `test-1.jpg` and `test-2.jpg` **as a combined PDF**. A scanned CV may use multi-row table headers or handwriting not reconstructed perfectly by the simple parser. Refine mapping using real Textract JSON and manually reviewed ground truth.
+3. Add integration tests mocking Textract and fault isolation tests stopping certificate app while CV API and worker remain available.
+4. Confirm format and required business enums with UI team.

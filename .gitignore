@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.cv.example
+.venv*/
+venv/
+cv_data/
+*.sqlite3*
+__pycache__/
+.pytest_cache/
+*.pyc

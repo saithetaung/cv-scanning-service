@@ -1,0 +1,11 @@
+FROM python:3.11-slim
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /service
+COPY requirements-cv.txt ./
+RUN pip install --no-cache-dir -r requirements-cv.txt
+COPY app ./app
+RUN useradd --create-home appuser && mkdir /cv_data && chown appuser:appuser /cv_data
+USER appuser
+ENV CV_DATA_DIR=/cv_data
+EXPOSE 8001
+CMD ["uvicorn", "app.cv.api:app", "--host", "0.0.0.0", "--port", "8001"]

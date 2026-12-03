@@ -1,0 +1,147 @@
+"""Conservative non-LLM CV field mapping. Unknown labels and OCR text are preserved."""
+import re
+from difflib import SequenceMatcher
+from datetime import datetime
+from .parser import parse_pages
+
+# IMPORTANT: Replace backend enum list with authoritative values before production.
+RANK_ALIASES={'WPR':'WIPPER','WIPR':'WIPPER','WIPER':'WIPPER','WIPPER':'WIPPER',
+'BOSUN':'BOATSWAIN','BSN':'BOATSWAIN','C/O':'CHIEF OFFICER','2/O':'SECOND OFFICER'}
+RANK_VALUES=['WIPER','BOATSWAIN','FITTER','ABLE SEAFARER','CHIEF OFFICER','SECOND OFFICER','THIRD OFFICER','MASTER','CHIEF ENGINEER','SECOND ENGINEER','THIRD ENGINEER','OILER','MESSMAN','COOK']
+
+PERSONAL={
+'companyCode':['company code'], 'phoneNumber':['contact tel','telephone','mobile','phone'],
+'crewName':['full name','crew name','name of seafarer','name of crew'],
+'passportNo':['passport no','passport number'], 'rank':['rank','position'],
+'dob':['date of birth','dob'], 'placeOfBirth':['place of birth'],
+'status':['married or single','marital status','married/single'],
+'presentAddress':['present address','address'], 'height':['height','inch height','height in inches','height inch','height inches'],
+'waist':['waist'],'weight':['weight','inch weight','inch weigth'],'noOfChild':['no of children','number of children'],
+'clothesSize':['clothes size','cloth size'],'shoeSize':['shoes size','shoe size'],
+'bmi':['bmi','b m i-'],'bp':['blood pressure','bp'],
+'nameOfSchool':['name of school','school name'],
+'nameOfUniversity':['name of university','university'],
+'course':['course'], 'academicYear':['academic year'],
+'familyName':['next of kin','name','kin name','wife name',"wife's name",'name of wife','spouse name',"spouse's name"],
+'relation':['relationship:','relation'],
+'familyPhoneNumber':['next of kin phone','family telephone','family contact']}
+
+FIELDS=['companyCode','phoneNumber','vesselId','crewName','imageUrl','passportNo','rank','dob',
+'placeOfBirth','status','presentAddress','height','waist','weight','noOfChild','clothesSize',
+'shoeSize','bmi','bp','nameOfSchool','nameOfUniversity','course','academicYear','familyName',
+'relation','familyPhoneNumber']
+
+QUAL={'qualificationName':['name of document','document name','certificate name','name of certificate'],
+'licenseNumber':['no','number','doc no','document no','certificate no'],
+'traningDate':['date of issue','issue date','issued date'],
+'expireDate':['date of expiry','date of expire','expiry date','expire date']}
+EXP={'vesselName':['name of vessel','vessel name','vessel'],
+'rankPosition':['rank','rank position'], 'shipType':['kind of ship','type of ship'],
+'grt':['grt','g r t'], 'kw':['kw','k w','type of engine'],
+'vesselRoute':['vessel route','route'], 'startDate':['sign on','sign on date'],
+'endDate':['sign off','sign off date'], 'totalMonths':['total sea service','total months'],
+'remarks':['reason','remarks'], 'officer':['officer'], 'rating':['rating'],
+'companyName':['company name'], 'area':['area']}
+
+
+def clean(s):
+    return re.sub(r'[^a-z0-9]+',' ',str(s or '').lower()).strip()
+
+def rank(value):
+    if not value:return None
+    raw=str(value).strip();norm=raw.upper().strip()
+    if norm in RANK_ALIASES:return RANK_ALIASES[norm]
+    if norm in RANK_VALUES:return norm
+    scores=sorted(((SequenceMatcher(None,clean(norm),clean(v)).ratio(),v) for v in RANK_VALUES),reverse=True)
+    if scores and scores[0][0]>=0.95 and (len(scores)==1 or scores[0][0]-scores[1][0]>=0.12):return scores[0][1]
+    return raw
+
+def date(value):
+    if value is None:return None
+    s=str(value).strip()
+    if not s:return None
+    for fmt in ('%Y-%m-%d','%d/%m/%Y','%d-%m-%Y','%d.%m.%Y','%d/%m/%y','%d-%m-%y'):
+        try:return datetime.strptime(s,fmt).date().isoformat()
+        except ValueError:pass
+    return s  # user requested raw OCR if normalization is uncertain
+
+def number(value):
+    if not value:return None
+    text=re.sub(r'[^\d.]','',str(value))
+    try:return float(text) if text else str(value)
+    except ValueError:return str(value)
+
+def _column_key(header, mapping):
+    h=clean(header)
+    if not h:return None
+    for field,aliases in mapping.items():
+        if h in [clean(a) for a in aliases]:return field
+    # tolerate OCR abbreviations, but avoid 'no' matching unrelated columns
+    for field,aliases in mapping.items():
+        if any(len(clean(a))>=5 and (clean(a) in h or h in clean(a) and len(h)>=5) for a in aliases):return field
+    return None
+
+def _table_records(table,mapping,min_cols=2):
+    rows=table['rows'];out=[]
+    for header_idx in range(min(4,len(rows))):
+        columns={i:_column_key(h,mapping) for i,h in enumerate(rows[header_idx])}
+        recognized=sum(bool(v) for v in columns.values())
+        if recognized<min_cols:continue
+        for row in rows[header_idx+1:]:
+            obj={field:None for field in mapping}
+            for ix,field in columns.items():
+                if field and ix<len(row) and row[ix].strip():obj[field]=row[ix].strip()
+            if any(obj.values()) and not all(clean(v) in ('', 'no', 'date of issue') for v in obj.values()):out.append(obj)
+        return out
+    return []
+
+def _kv_pairs(parsed):
+    pairs=[(clean(f['key']),f['value'].strip()) for f in parsed['forms'] if f['value'].strip()]
+    # Lines fallback: labels followed by colon, only for recognizable labels.
+    for line in parsed['lines']:
+        text=line['text']
+        if ':' in text:
+            k,v=text.split(':',1)
+            if v.strip():pairs.append((clean(k),v.strip()))
+    return pairs
+
+def normalize(parsed):
+    data={field:None for field in FIELDS};data['qualifications']=[];data['experience']=[]
+    pairs=_kv_pairs(parsed)
+    for field,aliases in PERSONAL.items():
+        for key,val in pairs:
+            if key in [clean(a) for a in aliases]:
+                data[field]=val;break
+    if data['familyName'] is None and clean(data['relation']) in {'wife', 'spouse'}:
+        data['familyName'] = next((value for key, value in pairs if key == 'name'), None)
+    for table in parsed['tables']:
+        qs=_table_records(table,QUAL,2)
+        for q in qs:
+            if not q.get('qualificationName'):continue
+            data['qualifications'].append({'certificateNameId':None,'category':None,
+              'qualificationName':q['qualificationName'],'expiration':None,
+              'traningDate':date(q.get('traningDate')),'expireDate':date(q.get('expireDate')),
+              'licenseNumber':q.get('licenseNumber'), 'remarks':None,
+              'certificateAttachOthers':[],'fileUrl':None})
+        es=_table_records(table,EXP,3)
+        for e in es:
+            if not e.get('vesselName'):continue
+            e['rankPosition']=rank(e.get('rankPosition'))
+            for key in ('startDate','endDate'):e[key]=date(e.get(key))
+            # Do not guess duration from OCR if unreadable.
+            e['totalMonths']=number(e.get('totalMonths')) if e.get('totalMonths') else None
+            data['experience'].append({**{'companyName':None,'vesselName':None,'rankPosition':None,'startDate':None,'endDate':None,'area':None,
+                'shipType':None,'kw':None,'grt':None,'remarks':None,'totalMonths':None,'officer':None,'rating':None,'vesselRoute':None},**e})
+    data['rank']=rank(data['rank'])
+    for k in ('dob',):data[k]=date(data[k])
+    for k in ('height','weight','waist','bmi','bp','noOfChild'):
+        if data[k] is not None:data[k]=number(data[k])
+    if data['status']:
+        m=clean(data['status'])
+        if m in ('married','m'):data['status']='MARRIED'
+        elif m in ('single','s'):data['status']='SINGLE'
+    return data
+
+def extract(pages):
+    parsed=parse_pages(pages)
+    return normalize(parsed)
