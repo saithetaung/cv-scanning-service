@@ -23,7 +23,7 @@ PERSONAL={
 'nameOfUniversity':['name of university','university'],
 'course':['course'], 'academicYear':['academic year'],
 'familyName':['next of kin','name','kin name','wife name',"wife's name",'name of wife','spouse name',"spouse's name"],
-'relation':['relationship:','relation'],
+'relation':['relationship :','relation'],
 'familyPhoneNumber':['next of kin phone','family telephone','family contact']}
 
 FIELDS=['companyCode','phoneNumber','vesselId','crewName','imageUrl','passportNo','rank','dob',
@@ -110,6 +110,39 @@ def _table_records(table,mapping,min_cols=2):
         return out
     return []
 
+def _qualification_records(table):
+    fields = ('licenseNumber', 'traningDate', 'expireDate')
+    ocr_marks = {
+        'licenseNumber': {'u'},
+        'traningDate': {'n', 'u'},
+    }
+    column_marks = {'licenseNumber': '11.', 'expireDate': ','}
+    previous = {}
+    for record in _table_records(table, QUAL, 2):
+        if not record['qualificationName']:
+            previous = {}
+            continue
+        explicit_marks = set()
+        possible_marks = set()
+        for field in fields:
+            value = record[field]
+            marker = re.sub(r'\s+', '', value or '').lstrip("'")
+            if re.fullmatch(r'[။"“”〃*]{1,2}', marker):
+                explicit_marks.add(field)
+            elif re.search(r'\d', previous.get(field) or ''):
+                if marker.lower() in {'in', 'a'} or marker == column_marks.get(field):
+                    explicit_marks.add(field)
+                elif marker.lower() in ocr_marks.get(field, set()):
+                    possible_marks.add(field)
+
+        # Require corroboration before treating letters as OCR ditto marks.
+        inherited = explicit_marks | possible_marks if len(explicit_marks | possible_marks) >= 2 else explicit_marks
+        for field in inherited:
+            record[field] = previous.get(field)
+        previous = record
+        yield record
+
+
 def _kv_pairs(parsed):
     pairs=[(clean(f['key']),f['value'].strip()) for f in parsed['forms'] if f['value'].strip()]
     # Lines fallback: labels followed by colon, only for recognizable labels.
@@ -120,6 +153,34 @@ def _kv_pairs(parsed):
             if v.strip():pairs.append((clean(k),v.strip()))
     return pairs
 
+def _relationship_from_lines(lines):
+    labels = {clean(alias) for alias in PERSONAL['relation']}
+    for label in lines:
+        if clean(label['text']) not in labels or not label.get('box'):
+            continue
+        box = label['box']
+        right = box['Left'] + box['Width']
+        bottom = box['Top'] + box['Height']
+        candidates = []
+        for line in lines:
+            value_box = line.get('box')
+            if line['page'] != label['page'] or not value_box:
+                continue
+            gap = value_box['Left'] - right
+            overlap = min(bottom, value_box['Top'] + value_box['Height']) - max(box['Top'], value_box['Top'])
+            if 0 <= gap <= 0.12 and overlap >= min(box['Height'], value_box['Height']) / 2:
+                candidates.append((gap, line['text']))
+        if candidates:
+            value = min(candidates)[1].lstrip(' :-–—').strip()
+            normalized = clean(value)
+            # Observed Textract transcription of handwritten "wife" in this field.
+            if normalized == 'drivife':
+                return 'wife'
+            if normalized in {'wife', 'husband', 'spouse', 'mother', 'father', 'sister', 'brother', 'son', 'daughter'}:
+                return value
+    return None
+
+
 def normalize(parsed):
     data={field:None for field in FIELDS};data['qualifications']=[];data['experience']=[]
     pairs=_kv_pairs(parsed)
@@ -127,12 +188,12 @@ def normalize(parsed):
         for key,val in pairs:
             if key in [clean(a) for a in aliases]:
                 data[field]=val;break
+    if data['relation'] is None:
+        data['relation'] = _relationship_from_lines(parsed['lines'])
     if data['familyName'] is None and clean(data['relation']) in {'wife', 'spouse'}:
         data['familyName'] = next((value for key, value in pairs if key == 'name'), None)
     for table in parsed['tables']:
-        qs=_table_records(table,QUAL,2)
-        for q in qs:
-            if not q.get('qualificationName'):continue
+        for q in _qualification_records(table):
             data['qualifications'].append({'certificateNameId':None,'category':None,
               'qualificationName':q['qualificationName'],'expiration':None,
               'traningDate':date(q.get('traningDate')),'expireDate':date(q.get('expireDate')),

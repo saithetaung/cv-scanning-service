@@ -23,7 +23,9 @@ def parse_pages(pages):
         lookup={b['Id']:b for b in blocks if 'Id' in b}
         for b in blocks:
             typ=b.get('BlockType')
-            if typ=='LINE':lines.append({'page':page_num,'text':b.get('Text',''),'top':b.get('Geometry',{}).get('BoundingBox',{}).get('Top',0)})
+            if typ=='LINE':
+                box=b.get('Geometry',{}).get('BoundingBox',{})
+                lines.append({'page':page_num,'text':b.get('Text',''),'top':box.get('Top',0),'box':box})
             elif typ.startswith('LAYOUT_') if isinstance(typ,str) else False:
                 layouts.append({'page':page_num,'type':typ,'text':_child_text(b,lookup)})
             elif typ=='KEY_VALUE_SET' and 'KEY' in b.get('EntityTypes',[]):

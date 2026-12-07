@@ -50,6 +50,34 @@ def test_wife_name_and_relationship():
     parsed['forms'][-1] = {'key': "Wife's Name", 'value': 'Labeled Spouse'}
     assert normalize(parsed)['familyName'] == 'Labeled Spouse'
 
+def test_relationship_from_separate_ocr_lines():
+    value = {
+        'BlockType': 'LINE', 'Text': ':- wife',
+        'Geometry': {'BoundingBox': {'Left': 0.805, 'Top': 0.253, 'Width': 0.095, 'Height': 0.022}},
+    }
+    label = {
+        'BlockType': 'LINE', 'Text': 'RELATIONSHIP :',
+        'Geometry': {'BoundingBox': {'Left': 0.622, 'Top': 0.258, 'Width': 0.138, 'Height': 0.011}},
+    }
+    parsed = parse_pages([(1, {'Blocks': [value, label]})])
+    assert normalize(parsed)['relation'] == 'wife'
+
+    parsed['forms'].append({'key': 'Relationship', 'value': 'Husband'})
+    assert normalize(parsed)['relation'] == 'Husband'
+
+    parsed = parse_pages([(1, {'Blocks': [label]}), (2, {'Blocks': [value]})])
+    assert normalize(parsed)['relation'] is None
+
+
+def test_relationship_corrects_observed_handwriting_error():
+    label = {'BlockType': 'LINE', 'Text': 'RELATIONSHIP :',
+             'Geometry': {'BoundingBox': {'Left': .592, 'Top': .293, 'Width': .106, 'Height': .009}}}
+    value = {'BlockType': 'LINE', 'Text': 'Drivife',
+             'Geometry': {'BoundingBox': {'Left': .731, 'Top': .290, 'Width': .074, 'Height': .019}}}
+    assert normalize(parse_pages([(1, {'Blocks': [label, value]})]))['relation'] == 'wife'
+    assert normalize(parse_pages([(1, {'Blocks': [value]})]))['relation'] is None
+
+
 def test_qualification_table():
     parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
         ['NAME OF DOCUMENT','NO.','DATE OF ISSUE','DATE OF EXPIRY'],
@@ -59,6 +87,54 @@ def test_qualification_table():
     assert out['traningDate']=='2025-02-01'
     assert out['expireDate']=='2030-02-01'
     assert out['licenseNumber']=='AB123'
+
+def test_qualification_ditto_marks_inherit_by_column():
+    header = ['NAME OF DOCUMENT', 'NO.', 'DATE OF ISSUE', 'DATE OF EXPIRY']
+    parsed = {'forms': [], 'lines': [], 'tables': [
+        {'rows': [
+            header,
+            ['BST', 'ERP070395', '16.Jam-2026', '23.NOV-2030'],
+            ['SSA/SSO', '"', 'n', 'A'],
+            ['DSD', 'u', 'u', 'in'],
+            ['PSC & RB', 'u', 'u', 'in'],
+            ['OTHER', '။ ။', '', '24.NOV-2030'],
+            ['NEXT', '။', '။', 'A'],
+            ['LAST', 'A123', '25.NOV-2026', 'in'],
+        ]},
+        {'rows': [header, ['NEW TABLE', '။', '။', '။']]},
+    ]}
+    records = normalize(parsed)['qualifications']
+    fields = ('licenseNumber', 'traningDate', 'expireDate')
+    assert [tuple(record[field] for field in fields) for record in records] == [
+        ('ERP070395', '16.Jam-2026', '23.NOV-2030'),
+        ('ERP070395', '16.Jam-2026', '23.NOV-2030'),
+        ('ERP070395', '16.Jam-2026', '23.NOV-2030'),
+        ('ERP070395', '16.Jam-2026', '23.NOV-2030'),
+        ('ERP070395', None, '24.NOV-2030'),
+        ('ERP070395', None, '24.NOV-2030'),
+        ('A123', '25.NOV-2026', '24.NOV-2030'),
+        (None, None, None),
+    ]
+
+
+def test_qualification_recognizes_standalone_ditto_variants():
+    parsed = {'forms': [], 'lines': [], 'tables': [{'rows': [
+        ['NAME OF DOCUMENT', 'NO.', 'DATE OF ISSUE', 'DATE OF EXPIRY'],
+        ['BST', 'ERPO70395', '16.Jan-2026', '23.NOV-2030'],
+        ['SSA/SSO', 'ERPO70395', '16.Jan-2026', '*'],
+        ['DSD', 'ERPO70395', '16.Jan-2026', 'in'],
+        ['PSC & RB', 'a', '16.Jan-2026', 'in'],
+        ['WATCHKEEPING( III/4)', '11.', 'A', ','],
+    ]}]}
+    records = normalize(parsed)['qualifications']
+    fields = ('licenseNumber', 'traningDate', 'expireDate')
+    assert [tuple(record[field] for field in fields) for record in records[1:]] == [
+        ('ERPO70395', '16.Jan-2026', '23.NOV-2030'),
+        ('ERPO70395', '16.Jan-2026', '23.NOV-2030'),
+        ('ERPO70395', '16.Jan-2026', '23.NOV-2030'),
+        ('ERPO70395', '16.Jan-2026', '23.NOV-2030'),
+    ]
+
 
 def test_sea_service_table():
     parsed={'forms':[], 'lines':[], 'tables':[{'rows':[

@@ -4,7 +4,7 @@ import threading
 import time
 import boto3
 from botocore.config import Config
-from botocore.exceptions import ClientError, BotoCoreError
+from botocore.exceptions import BotoCoreError, ClientError
 from .config import settings
 
 _lock=threading.Lock()
@@ -19,12 +19,15 @@ def throttle():
     if delay:time.sleep(delay)
 
 def analyze(image_bytes: bytes, client=None):
-    if client is None:
-        client=boto3.client('textract',region_name=settings.region,config=Config(retries={'max_attempts':3,'mode':'standard'},connect_timeout=10,read_timeout=90))
     for attempt in range(4):
         throttle()
         try:
-            return client.analyze_document(Document={'Bytes':image_bytes},FeatureTypes=['TABLES','FORMS','LAYOUT'])
+            # A fresh SDK session rereads the profile after an external `aws login`.
+            active_client = client if client is not None else boto3.Session().client(
+                'textract', region_name=settings.region,
+                config=Config(retries={'max_attempts':3,'mode':'standard'},connect_timeout=10,read_timeout=90),
+            )
+            return active_client.analyze_document(Document={'Bytes':image_bytes},FeatureTypes=['TABLES','FORMS','LAYOUT'])
         except ClientError as e:
             code=e.response.get('Error',{}).get('Code','')
             if code not in {'ThrottlingException','ProvisionedThroughputExceededException','LimitExceededException','InternalServerError'} or attempt==3:raise
