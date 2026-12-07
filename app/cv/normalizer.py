@@ -112,11 +112,8 @@ def _table_records(table,mapping,min_cols=2):
 
 def _qualification_records(table):
     fields = ('licenseNumber', 'traningDate', 'expireDate')
-    ocr_marks = {
-        'licenseNumber': {'u'},
-        'traningDate': {'n', 'u'},
-    }
-    column_marks = {'licenseNumber': '11.', 'expireDate': ','}
+    standalone_marks = {'in', 'a', '11.', ','}
+    corroborated_marks = {'is', 'n', 'u'}
     previous = {}
     for record in _table_records(table, QUAL, 2):
         if not record['qualificationName']:
@@ -130,9 +127,9 @@ def _qualification_records(table):
             if re.fullmatch(r'[။"“”〃*]{1,2}', marker):
                 explicit_marks.add(field)
             elif re.search(r'\d', previous.get(field) or ''):
-                if marker.lower() in {'in', 'a'} or marker == column_marks.get(field):
+                if marker.lower() in standalone_marks:
                     explicit_marks.add(field)
-                elif marker.lower() in ocr_marks.get(field, set()):
+                elif marker.lower() in corroborated_marks:
                     possible_marks.add(field)
 
         # Require corroboration before treating letters as OCR ditto marks.

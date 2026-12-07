@@ -1,3 +1,5 @@
+import pytest
+
 from app.cv.normalizer import rank,normalize
 from app.cv.parser import parse_pages
 
@@ -134,6 +136,54 @@ def test_qualification_recognizes_standalone_ditto_variants():
         ('ERPO70395', '16.Jan-2026', '23.NOV-2030'),
         ('ERPO70395', '16.Jan-2026', '23.NOV-2030'),
     ]
+
+
+def test_qualification_in_is_standalone_ditto_in_each_column():
+    parsed = {'forms': [], 'lines': [], 'tables': [{'rows': [
+        ['NAME OF DOCUMENT', 'NO.', 'DATE OF ISSUE', 'DATE OF EXPIRY'],
+        ['BST', 'ERP070395', '16.Jam-2026', '23.NOV-2030'],
+        ['SSA/SSO', 'in', '17.Jan-2026', '24.NOV-2030'],
+        ['DSD', 'DSD123', 'in', '25.NOV-2030'],
+        ['PSC & RB', 'PSC456', '18.Jan-2026', 'in'],
+    ]}]}
+    records = normalize(parsed)['qualifications']
+    fields = ('licenseNumber', 'traningDate', 'expireDate')
+    assert [tuple(record[field] for field in fields) for record in records[1:]] == [
+        ('ERP070395', '17.Jan-2026', '24.NOV-2030'),
+        ('DSD123', '17.Jan-2026', '25.NOV-2030'),
+        ('PSC456', '18.Jan-2026', '25.NOV-2030'),
+    ]
+
+
+def test_qualification_recognizes_is_and_n_ditto_variants():
+    parsed = {'forms': [], 'lines': [], 'tables': [{'rows': [
+        ['NAME OF DOCUMENT', 'NO.', 'DATE OF ISSUE', 'DATE OF EXPIRY'],
+        ['BST', 'ERP070395', '16.Jam-2026', '23.NOV-2030'],
+        ['SSA/BSO', 'is', 'n', 'n'],
+        ['DSD', 'n', 'n', 'in'],
+    ]}]}
+    records = normalize(parsed)['qualifications']
+    fields = ('licenseNumber', 'traningDate', 'expireDate')
+    assert [tuple(record[field] for field in fields) for record in records[1:]] == [
+        ('ERP070395', '16.Jam-2026', '23.NOV-2030'),
+        ('ERP070395', '16.Jam-2026', '23.NOV-2030'),
+    ]
+
+
+@pytest.mark.parametrize('mark', ['။', '။ ။', '"', '“', '”', '〃', '*', 'in', 'A', '11.', ',', 'is', 'n', 'u'])
+def test_qualification_ditto_marks_apply_to_all_columns(mark):
+    header = ['NAME OF DOCUMENT', 'NO.', 'DATE OF ISSUE', 'DATE OF EXPIRY']
+    source = ['ERP070395', '16.Jam-2026', '23.NOV-2030']
+    for column in range(len(source)):
+        row = source.copy()
+        row[column] = mark
+        if mark in {'is', 'n', 'u'}:
+            row[(column + 1) % len(source)] = '။'
+        parsed = {'forms': [], 'lines': [], 'tables': [
+            {'rows': [header, ['BST', *source], ['DSD', *row]]},
+        ]}
+        result = normalize(parsed)['qualifications'][1]
+        assert [result[field] for field in ('licenseNumber', 'traningDate', 'expireDate')] == source
 
 
 def test_sea_service_table():
