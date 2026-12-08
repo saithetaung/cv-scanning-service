@@ -9,7 +9,10 @@ def test_single_upload_and_result_without_auth(tmp_path, monkeypatch):
 
     monkeypatch.setattr(settings, 'data_dir', tmp_path)
     monkeypatch.setattr(service, 'analyze', lambda image: {
-        'Blocks': [{'BlockType': 'LINE', 'Text': 'Full name: Test Seafarer'}]
+        'Blocks': [
+            {'BlockType': 'LINE', 'Text': 'Full name: Test Seafarer'},
+            {'BlockType': 'LINE', 'Text': 'Religion: Buddhist'},
+        ]
     })
     with fitz.open() as doc:
         doc.new_page()
@@ -38,3 +41,53 @@ def test_single_upload_and_result_without_auth(tmp_path, monkeypatch):
         result = client.get(f'/api/v1/cv/results/{result_id}')
         assert result.status_code == 200
         assert result.json()['extractedData']['crewName'] == 'Test Seafarer'
+        assert result.json()['extractedData']['religion'] == 'Buddhist'
+
+
+def test_batch_history_and_document_error_codes(tmp_path, monkeypatch):
+    from botocore.exceptions import ClientError
+    from app.cv import jobs, worker
+    from app.cv.api import app
+    from app.cv.config import settings
+
+    monkeypatch.setattr(settings, 'data_dir', tmp_path)
+    def throttle_job(*_args):
+        raise ClientError({'Error': {'Code': 'ThrottlingException'}}, 'AnalyzeDocument')
+    monkeypatch.setattr(worker, 'process', throttle_job)
+
+    with TestClient(app) as client:
+        with jobs.connect() as db, db:
+            db.executemany('INSERT INTO batches VALUES (?, ?, ?)', [
+                ('a', 'local', 100), ('b', 'local', 100), ('c', 'other', 100),
+                ('older', 'local', 99), ('oldest', 'local', 98),
+            ])
+            db.executemany('INSERT INTO documents(document_id,batch_id,filename,status,updated_at,error) VALUES (?,?,?,?,200,?)', [
+                ('failed', 'a', 'legacy.pdf', 'FAILED', 'NoCredentialsError: Processing failed'),
+                ('queued', 'b', 'test.pdf', 'QUEUED', None),
+                ('hidden', 'c', 'hidden.pdf', 'QUEUED', None),
+                ('older-doc', 'older', 'older.pdf', 'COMPLETED', None),
+                ('oldest-doc', 'oldest', 'oldest.pdf', 'COMPLETED', None),
+            ])
+        worker.execute(jobs.claim())
+
+        history = client.get('/api/v1/cv/batches', params={'limit': 100}).json()
+        assert [batch['batch_id'] for batch in history['batches']] == ['b', 'a', 'older']
+        assert history['batches'][0] == {
+            'batch_id': 'b', 'status': 'FINISHED_WITH_ERRORS', 'total_documents': 1,
+            'created_at': '1970-01-01T00:01:40+00:00', 'queued': 0,
+            'processing': 0, 'completed': 0, 'failed': 1,
+        }
+        assert history['next_cursor'] is None
+        assert client.get('/api/v1/cv/batches/oldest').status_code == 200
+
+        failed = client.get('/api/v1/cv/batches/b').json()['documents'][0]
+        assert failed['error_code'] == 'OCR_TEMPORARILY_UNAVAILABLE'
+        assert failed['retryable'] is True
+        legacy = client.get('/api/v1/cv/batches/a').json()['documents'][0]
+        assert legacy['error_code'] == 'AWS_CREDENTIALS_UNAVAILABLE'
+        retry_url = '/api/v1/cv/batches/b/documents/queued/retry'
+        assert client.post(retry_url).json()['status'] == 'QUEUED'
+        assert client.get('/api/v1/cv/batches/b').json()['documents'][0]['error_code'] is None
+        assert client.post(retry_url).json()['error_code'] == 'DOCUMENT_NOT_FAILED'
+        assert client.get('/api/v1/cv/batches/missing').json()['error_code'] == 'BATCH_NOT_FOUND'
+        assert client.post('/api/v1/cv/batches').json()['error_code'] == 'INVALID_REQUEST'

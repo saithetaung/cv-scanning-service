@@ -2,6 +2,7 @@
 import sqlite3
 import time
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from .config import settings
 from .storage import prepare
 
@@ -17,6 +18,7 @@ CREATE TABLE IF NOT EXISTS documents (
 );
 CREATE INDEX IF NOT EXISTS idx_documents_batch ON documents(batch_id);
 CREATE INDEX IF NOT EXISTS idx_documents_queue ON documents(status,updated_at);
+CREATE INDEX IF NOT EXISTS idx_batches_history ON batches(owner_id,created_at DESC,batch_id DESC);
 '''
 
 @contextmanager
@@ -37,6 +39,8 @@ def init():
         for column in ('queued_at','started_at','finished_at'):
             if column not in columns:
                 db.execute(f'ALTER TABLE documents ADD COLUMN {column} REAL')
+        if 'error_code' not in columns:
+            db.execute('ALTER TABLE documents ADD COLUMN error_code TEXT')
         db.commit()
 
 def create_batch(batch_id, owner_id, files):
@@ -55,21 +59,64 @@ def document_timing(record, now):
             'processing_seconds':seconds(finished if finished is not None else now,started),
             'total_seconds':seconds(finished if finished is not None else now,queued)}
 
+BATCH_STATUSES = ('queued', 'processing', 'completed', 'failed')
+RETRYABLE_ERRORS = {'OCR_TEMPORARILY_UNAVAILABLE'}
+
+
+def batch_summary(batch, counts):
+    total = sum(counts.values())
+    if counts['completed'] == total:
+        status = 'COMPLETED'
+    elif counts['completed'] + counts['failed'] == total:
+        status = 'FINISHED_WITH_ERRORS'
+    elif counts['processing'] or counts['completed'] or counts['failed']:
+        status = 'PROCESSING'
+    else:
+        status = 'QUEUED'
+    return {'batch_id': batch['batch_id'], 'status': status, 'total_documents': total,
+            'created_at': datetime.fromtimestamp(batch['created_at'], timezone.utc).isoformat(),
+            **counts}
+
+
+def list_batches(owner_id, limit):
+    with connect() as db:
+        rows = db.execute('''
+            WITH recent AS (
+                SELECT batch_id, created_at FROM batches WHERE owner_id=?
+                ORDER BY created_at DESC, batch_id DESC LIMIT ?
+            )
+            SELECT recent.batch_id, recent.created_at,
+                COUNT(CASE WHEN d.status='QUEUED' THEN 1 END) AS queued,
+                COUNT(CASE WHEN d.status='PROCESSING' THEN 1 END) AS processing,
+                COUNT(CASE WHEN d.status='COMPLETED' THEN 1 END) AS completed,
+                COUNT(CASE WHEN d.status='FAILED' THEN 1 END) AS failed
+            FROM recent LEFT JOIN documents d ON d.batch_id=recent.batch_id
+            GROUP BY recent.batch_id, recent.created_at
+            ORDER BY recent.created_at DESC, recent.batch_id DESC
+        ''', (owner_id, limit)).fetchall()
+    return [batch_summary(row, {status: row[status] for status in BATCH_STATUSES})
+            for row in rows]
+
+
 def get_batch(batch_id, owner_id):
     with connect() as db:
         b=db.execute('SELECT * FROM batches WHERE batch_id=? AND owner_id=?',(batch_id,owner_id)).fetchone()
         if not b: return None
-        docs=[dict(r) for r in db.execute('SELECT document_id,filename,status,result_id,error,queued_at,started_at,finished_at FROM documents WHERE batch_id=? ORDER BY rowid',(batch_id,))]
-    counts={s:sum(x['status']==s for x in docs) for s in ('QUEUED','PROCESSING','COMPLETED','FAILED')}
-    final='COMPLETED' if counts['COMPLETED']==len(docs) else 'FINISHED_WITH_ERRORS' if counts['COMPLETED']+counts['FAILED']==len(docs) else 'PROCESSING' if counts['PROCESSING'] or counts['COMPLETED'] else 'QUEUED'
+        docs=[dict(r) for r in db.execute('SELECT document_id,filename,status,result_id,error,error_code,queued_at,started_at,finished_at FROM documents WHERE batch_id=? ORDER BY rowid',(batch_id,))]
+    summary = batch_summary(b, {s: sum(doc['status'] == s.upper() for doc in docs) for s in BATCH_STATUSES})
     now=time.time()
-    terminal=final in ('COMPLETED','FINISHED_WITH_ERRORS')
+    terminal=summary['status'] in ('COMPLETED','FINISHED_WITH_ERRORS')
     finished=[d['finished_at'] for d in docs]
     end=max(finished) if terminal and all(t is not None for t in finished) else None if terminal else now
     for doc in docs:
+        if doc['status'] == 'FAILED' and doc['error_code'] is None:
+            doc['error_code'] = ('AWS_CREDENTIALS_UNAVAILABLE'
+                                 if (doc['error'] or '').startswith('NoCredentialsError:')
+                                 else 'PROCESSING_FAILED')
+        doc['retryable'] = doc['error_code'] in RETRYABLE_ERRORS
         doc['timing']=document_timing(doc,now)
         for column in ('queued_at','started_at','finished_at'):doc.pop(column)
-    return {'batch_id':batch_id,'status':final,'total_documents':len(docs),'queued':counts['QUEUED'],'processing':counts['PROCESSING'],'completed':counts['COMPLETED'],'failed':counts['FAILED'],
+    return {**summary,
             'elapsed_seconds':round(max(0,end-b['created_at']),3) if end is not None else None,'documents':docs}
 
 def get_result_owner(result_id,owner_id):
@@ -89,11 +136,11 @@ def claim():
         db.commit()
         return dict(row) if row else None
 
-def finish(document_id,result_id=None,error=None):
+def finish(document_id,result_id=None,error=None,error_code=None):
     with connect() as db:
         with db:
             now=time.time()
-            db.execute('UPDATE documents SET status=?,result_id=?,error=?,updated_at=?,finished_at=? WHERE document_id=?',('FAILED' if error else 'COMPLETED',result_id,error,now,now,document_id))
+            db.execute('UPDATE documents SET status=?,result_id=?,error=?,error_code=?,updated_at=?,finished_at=? WHERE document_id=?',('FAILED' if error or error_code else 'COMPLETED',result_id,error,error_code,now,now,document_id))
 
 def recover_interrupted():
     # Run only on startup of the exclusive CV worker, not when the API starts.
@@ -105,12 +152,13 @@ def recover_interrupted():
 def retry_document(batch_id, document_id, owner_id):
     with connect() as db:
         with db:
+            db.execute('BEGIN IMMEDIATE')
             r=db.execute('''SELECT d.status FROM documents d JOIN batches b ON b.batch_id=d.batch_id
                 WHERE d.document_id=? AND d.batch_id=? AND b.owner_id=?''',(document_id,batch_id,owner_id)).fetchone()
             if not r:return 'NOT_FOUND'
             if r['status']!='FAILED':return 'NOT_FAILED'
             now=time.time()
-            db.execute("UPDATE documents SET status='QUEUED',error=NULL,result_id=NULL,updated_at=?,queued_at=?,started_at=NULL,finished_at=NULL WHERE document_id=?",(now,now,document_id))
+            db.execute("UPDATE documents SET status='QUEUED',error=NULL,error_code=NULL,result_id=NULL,updated_at=?,queued_at=?,started_at=NULL,finished_at=NULL WHERE document_id=?",(now,now,document_id))
             return 'QUEUED'
 
 def expired_batches(cutoff):

@@ -77,9 +77,23 @@ The CV service uses local storage and AWS Textract.
 |---|---|---|
 | GET | `/health` | CV API availability; certificate app can be down |
 | POST | `/api/v1/cv/batches` | Multipart `files` repeated (up to 20), returns 202 |
+| GET | `/api/v1/cv/batches` | Up to three recent batch summaries, newest first |
 | GET | `/api/v1/cv/batches/{batch_id}` | All document statuses and result IDs |
 | GET | `/api/v1/cv/results/{result_id}` | One CV's normalized JSON for UI review |
 | POST | `/api/v1/cv/batches/{batch_id}/documents/{document_id}/retry` | Retry failed CV only |
+
+Batch history returns up to three summaries in `batches`, and `next_cursor`
+is always null. Each summary includes the batch ID, creation time in UTC,
+status, and document counts. Use the batch detail endpoint to retrieve any
+retained batch by ID, including its document statuses and result IDs.
+
+Batch statuses are `QUEUED`, `PROCESSING`, `COMPLETED`, and
+`FINISHED_WITH_ERRORS`. Document statuses are `QUEUED`, `PROCESSING`,
+`COMPLETED`, and `FAILED`. Batch details expose a document's `error_code`
+and `retryable` alongside its existing `error` message. A retryable error
+indicates a temporary OCR failure. Credential and permission errors may need
+operator action before retrying. CV request errors include an `error_code`
+alongside `detail`.
 
 Results contain `extractedData` with the supplied UI schema, including `companyCode`, `crewName`, `qualifications`, `experience`. Missing fields are `null`; `imageUrl`, `vesselId`, and unknown certificate IDs are `null`. `traningDate` represents **Date of Issue**, preserving the existing backend typo. Passport, CDC, SID, and other documents are all mapped into `qualifications`.
 

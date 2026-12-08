@@ -15,6 +15,22 @@ def test_forms_extraction():
     assert result['vesselId'] is None
     assert result['qualifications']==[]
 
+def test_religion_from_form_or_adjacent_line():
+    blocks = [
+        {'BlockType': 'LINE', 'Text': 'RELIGION',
+         'Geometry': {'BoundingBox': {'Left': .048, 'Top': .198, 'Width': .075, 'Height': .010}}},
+        {'BlockType': 'LINE', 'Text': ':',
+         'Geometry': {'BoundingBox': {'Left': .207, 'Top': .201, 'Width': .004, 'Height': .008}}},
+        {'BlockType': 'LINE', 'Text': 'Buddhist',
+         'Geometry': {'BoundingBox': {'Left': .242, 'Top': .199, 'Width': .137, 'Height': .023}}},
+    ]
+    parsed = parse_pages([(1, {'Blocks': blocks})])
+    assert normalize(parsed)['religion'] == 'Buddhist'
+    parsed['forms'].append({'key': 'RELIGION :', 'value': 'Hindu'})
+    assert normalize(parsed)['religion'] == 'Hindu'
+    assert normalize(parse_pages([(1, {'Blocks': blocks[:2]})]))['religion'] is None
+
+
 def test_cv_measurement_labels_from_textract():
     parsed = {
         'forms': [
@@ -89,6 +105,26 @@ def test_qualification_table():
     assert out['traningDate']=='2025-02-01'
     assert out['expireDate']=='2030-02-01'
     assert out['licenseNumber']=='AB123'
+
+@pytest.mark.parametrize(('raw', 'expected'), [
+    ('ML. ML.174', 'ML.174'),
+    ('ML. ML. ML.174', 'ML.174'),
+    ('ML.174', 'ML.174'),
+    ('ML. AB.174', 'ML. AB.174'),
+])
+def test_passport_and_license_remove_duplicate_ocr_prefix(raw, expected):
+    parsed = {'forms': [{'key': 'Passport No', 'value': raw}], 'lines': [], 'tables': []}
+    assert normalize(parsed)['passportNo'] is None
+
+    parsed['forms'][0]['value'] = 'OTHER123'
+    parsed['tables'] = [{'rows': [
+        ['NAME OF DOCUMENT', 'NO.', 'DATE OF ISSUE'],
+        ['Passport', raw, '16.Jan-2026'],
+    ]}]
+    result = normalize(parsed)
+    assert result['qualifications'][0]['licenseNumber'] == expected
+    assert result['passportNo'] == expected
+
 
 def test_qualification_ditto_marks_inherit_by_column():
     header = ['NAME OF DOCUMENT', 'NO.', 'DATE OF ISSUE', 'DATE OF EXPIRY']
@@ -184,6 +220,26 @@ def test_qualification_ditto_marks_apply_to_all_columns(mark):
         ]}
         result = normalize(parsed)['qualifications'][1]
         assert [result[field] for field in ('licenseNumber', 'traningDate', 'expireDate')] == source
+
+
+def test_qualification_infers_unseen_ditto_fragments_from_row_pattern():
+    parsed = {'forms': [], 'lines': [], 'tables': [{'rows': [
+        ['NAME OF DOCUMENT', 'NO.', 'DATE OF ISSUE', 'DATE OF EXPIRY'],
+        ['BST', 'ERP070395', '16.Jam-2026', '23.NOV-2030'],
+        ['DSD', 'zz', '^', '24.NOV-2030'],
+        ['PSC & RB', 'ABCD', '17.Jan-2026', 'qq'],
+        ['OTHER', 'X5678', '', '25.NOV-2030'],
+        ['', '', '', ''],
+        ['AFTER GAP', '။', '။', '။'],
+    ]}]}
+    records = normalize(parsed)['qualifications']
+    fields = ('licenseNumber', 'traningDate', 'expireDate')
+    assert [tuple(record[field] for field in fields) for record in records[1:]] == [
+        ('ERP070395', '16.Jam-2026', '24.NOV-2030'),
+        ('ABCD', '17.Jan-2026', 'qq'),
+        ('X5678', None, '25.NOV-2030'),
+        (None, None, None),
+    ]
 
 
 def test_sea_service_table():

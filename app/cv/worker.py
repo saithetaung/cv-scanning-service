@@ -6,11 +6,32 @@ import os
 from contextlib import contextmanager
 import time
 from concurrent.futures import ThreadPoolExecutor
+from botocore.exceptions import ClientError, ConnectionError as AWSConnectionError, NoCredentialsError, PartialCredentialsError, ReadTimeoutError
 from . import jobs
 from .service import process
 from .config import settings
 
 log=logging.getLogger('cv.worker')
+
+
+def processing_error_code(exc):
+    if isinstance(exc, (NoCredentialsError, PartialCredentialsError)):
+        return 'AWS_CREDENTIALS_UNAVAILABLE'
+    if isinstance(exc, (AWSConnectionError, ReadTimeoutError, TimeoutError)):
+        return 'OCR_TEMPORARILY_UNAVAILABLE'
+    if isinstance(exc, ClientError):
+        code = exc.response.get('Error', {}).get('Code')
+        if code in {'ThrottlingException', 'ProvisionedThroughputExceededException',
+                    'LimitExceededException', 'InternalServerError', 'ServiceUnavailableException'}:
+            return 'OCR_TEMPORARILY_UNAVAILABLE'
+        if code in {'ExpiredToken', 'ExpiredTokenException', 'UnrecognizedClientException'}:
+            return 'AWS_CREDENTIALS_UNAVAILABLE'
+        if code in {'AccessDeniedException', 'AccessDenied'}:
+            return 'OCR_ACCESS_DENIED'
+        if code in {'BadDocumentException', 'UnsupportedDocumentException', 'DocumentTooLargeException'}:
+            return 'OCR_DOCUMENT_REJECTED'
+    return 'PROCESSING_FAILED'
+
 
 def execute(job):
     try:
@@ -19,7 +40,8 @@ def execute(job):
     except Exception as exc:
         # No CV contents / document OCR text in logs or UI errors.
         log.exception('CV processing failed document_id=%s',job['document_id'])
-        jobs.finish(job['document_id'],error=f'{type(exc).__name__}: Processing failed')
+        jobs.finish(job['document_id'], error=f'{type(exc).__name__}: Processing failed',
+                    error_code=processing_error_code(exc))
 
 @contextmanager
 def exclusive_worker():

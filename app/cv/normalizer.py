@@ -12,8 +12,8 @@ RANK_VALUES=['WIPER','BOATSWAIN','FITTER','ABLE SEAFARER','CHIEF OFFICER','SECON
 PERSONAL={
 'companyCode':['company code'], 'phoneNumber':['contact tel','telephone','mobile','phone'],
 'crewName':['full name','crew name','name of seafarer','name of crew'],
-'passportNo':['passport no','passport number'], 'rank':['rank','position'],
-'dob':['date of birth','dob'], 'placeOfBirth':['place of birth'],
+'rank':['rank','position'],
+'dob':['date of birth','dob'], 'placeOfBirth':['place of birth'], 'religion':['religion'],
 'status':['married or single','marital status','married/single'],
 'presentAddress':['present address','address'], 'height':['height','inch height','height in inches','height inch','height inches'],
 'waist':['waist'],'weight':['weight','inch weight','inch weigth','weigth'],'noOfChild':['no of children','number of children'],
@@ -27,7 +27,7 @@ PERSONAL={
 'familyPhoneNumber':['next of kin phone','family telephone','family contact']}
 
 FIELDS=['companyCode','phoneNumber','vesselId','crewName','imageUrl','passportNo','rank','dob',
-'placeOfBirth','status','presentAddress','height','waist','weight','noOfChild','clothesSize',
+'placeOfBirth','religion','status','presentAddress','height','waist','weight','noOfChild','clothesSize',
 'shoeSize','bmi','bp','nameOfSchool','nameOfUniversity','course','academicYear','familyName',
 'relation','familyPhoneNumber']
 
@@ -74,7 +74,9 @@ def number(value):
 def license_number(value):
     """Collapse repeated OCR tokens or whole sequences within one license number."""
     if not value:return None
-    tokens=str(value).split()
+    # An OCR copy of the prefix can appear beside the complete identifier.
+    text = re.sub(r'^([a-z]+\.)\s+(?:\1\s+)*(?=\1\s*\d)', '', str(value).strip(), flags=re.IGNORECASE)
+    tokens=text.split()
     # Handle interleaved OCR copies such as DKPO DKPO 59123 59123.
     tokens=[token for ix,token in enumerate(tokens)
             if ix == 0 or token != tokens[ix-1]]
@@ -96,7 +98,7 @@ def _column_key(header, mapping):
         if any(len(clean(a))>=5 and (clean(a) in h or h in clean(a) and len(h)>=5) for a in aliases):return field
     return None
 
-def _table_records(table,mapping,min_cols=2):
+def _table_records(table,mapping,min_cols=2,*,keep_empty_rows=False):
     rows=table['rows'];out=[]
     for header_idx in range(min(4,len(rows))):
         columns={i:_column_key(h,mapping) for i,h in enumerate(rows[header_idx])}
@@ -106,16 +108,28 @@ def _table_records(table,mapping,min_cols=2):
             obj={field:None for field in mapping}
             for ix,field in columns.items():
                 if field and ix<len(row) and row[ix].strip():obj[field]=row[ix].strip()
-            if any(obj.values()) and not all(clean(v) in ('', 'no', 'date of issue') for v in obj.values()):out.append(obj)
+            if keep_empty_rows or any(obj.values()) and not all(clean(v) in ('', 'no', 'date of issue') for v in obj.values()):out.append(obj)
         return out
     return []
+
+def _plausible_qualification_value(field, value):
+    if not value:
+        return False
+    if field == 'licenseNumber':
+        return sum(char.isalnum() for char in value) >= 4
+    # Validate the shape without correcting OCR month names such as "Jam".
+    return bool(re.fullmatch(
+        r"(?:\d{1,2}[./\s-]+(?:\d{1,2}|[a-z]{3,9})[./\s-]+\d{2,4}"
+        r"|\d{4}[./\s-]+\d{1,2}[./\s-]+\d{1,2}|\d{6,8})",
+        value.lstrip("'"), re.IGNORECASE,
+    ))
+
 
 def _qualification_records(table):
     fields = ('licenseNumber', 'traningDate', 'expireDate')
     standalone_marks = {'in', 'a', '11.', ','}
-    corroborated_marks = {'is', 'n', 'u'}
     previous = {}
-    for record in _table_records(table, QUAL, 2):
+    for record in _table_records(table, QUAL, 2, keep_empty_rows=True):
         if not record['qualificationName']:
             previous = {}
             continue
@@ -126,13 +140,14 @@ def _qualification_records(table):
             marker = re.sub(r'\s+', '', value or '').lstrip("'")
             if re.fullmatch(r'[။"“”〃*]{1,2}', marker):
                 explicit_marks.add(field)
-            elif re.search(r'\d', previous.get(field) or ''):
+            elif _plausible_qualification_value(field, previous.get(field)):
                 if marker.lower() in standalone_marks:
                     explicit_marks.add(field)
-                elif marker.lower() in corroborated_marks:
+                elif (marker and len(marker) <= 3
+                      and not _plausible_qualification_value(field, value)):
                     possible_marks.add(field)
 
-        # Require corroboration before treating letters as OCR ditto marks.
+        # Unfamiliar fragments need another ditto signal on the same row.
         inherited = explicit_marks | possible_marks if len(explicit_marks | possible_marks) >= 2 else explicit_marks
         for field in inherited:
             record[field] = previous.get(field)
@@ -150,8 +165,8 @@ def _kv_pairs(parsed):
             if v.strip():pairs.append((clean(k),v.strip()))
     return pairs
 
-def _relationship_from_lines(lines):
-    labels = {clean(alias) for alias in PERSONAL['relation']}
+def _adjacent_line_values(lines, field):
+    labels = {clean(alias) for alias in PERSONAL[field]}
     for label in lines:
         if clean(label['text']) not in labels or not label.get('box'):
             continue
@@ -166,15 +181,21 @@ def _relationship_from_lines(lines):
             gap = value_box['Left'] - right
             overlap = min(bottom, value_box['Top'] + value_box['Height']) - max(box['Top'], value_box['Top'])
             if 0 <= gap <= 0.12 and overlap >= min(box['Height'], value_box['Height']) / 2:
-                candidates.append((gap, line['text']))
+                value = line['text'].lstrip(' :-–—').strip()
+                if value:
+                    candidates.append((gap, value))
         if candidates:
-            value = min(candidates)[1].lstrip(' :-–—').strip()
-            normalized = clean(value)
-            # Observed Textract transcription of handwritten "wife" in this field.
-            if normalized == 'drivife':
-                return 'wife'
-            if normalized in {'wife', 'husband', 'spouse', 'mother', 'father', 'sister', 'brother', 'son', 'daughter'}:
-                return value
+            yield min(candidates)[1]
+
+
+def _relationship_from_lines(lines):
+    for value in _adjacent_line_values(lines, 'relation'):
+        normalized = clean(value)
+        # Observed Textract transcription of handwritten "wife" in this field.
+        if normalized == 'drivife':
+            return 'wife'
+        if normalized in {'wife', 'husband', 'spouse', 'mother', 'father', 'sister', 'brother', 'son', 'daughter'}:
+            return value
     return None
 
 
@@ -187,6 +208,8 @@ def normalize(parsed):
                 data[field]=val;break
     if data['relation'] is None:
         data['relation'] = _relationship_from_lines(parsed['lines'])
+    if data['religion'] is None:
+        data['religion'] = next(_adjacent_line_values(parsed['lines'], 'religion'), None)
     if data['familyName'] is None and clean(data['relation']) in {'wife', 'spouse'}:
         data['familyName'] = next((value for key, value in pairs if key == 'name'), None)
     for table in parsed['tables']:
@@ -208,7 +231,7 @@ def normalize(parsed):
     data['passportNo'] = next(
         (q['licenseNumber'] for q in data['qualifications']
          if clean(q['qualificationName']) == 'passport' and q['licenseNumber']),
-        data['passportNo'],
+        None,
     )
     data['rank']=rank(data['rank'])
     for k in ('dob',):data[k]=date(data[k])
