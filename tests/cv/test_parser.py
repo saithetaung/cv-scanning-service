@@ -1,6 +1,6 @@
 import pytest
 
-from app.cv.normalizer import rank,normalize
+from app.cv.normalizer import rank,normalize,_is_ditto
 from app.cv.parser import parse_pages
 
 def test_rank_mapping():
@@ -250,3 +250,142 @@ def test_sea_service_table():
     assert out['rankPosition']=='WIPPER'
     assert out['vesselName']=='MV HANTHAR'
     assert out['startDate']=='2024-01-01'
+
+
+def test_kind_of_ship_and_grt_merged_in_one_cell():
+    parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
+        ['NAME OF VESSEL','RANK','KIND OF SHIP','GRT','SIGN ON','SIGN OFF'],
+        ['MV ALPHA','WPR','Bulk Carrier 9936','','01/01/2024','30/05/2024'],
+        ['MV BETA','WPR','Bulk','6522','01/01/2024','30/05/2024']]}]}
+    out=normalize(parsed)['experience']
+    assert out[0]['shipType']=='Bulk Carrier'
+    assert out[0]['grt']=='9936'
+    assert out[0]['kw'] is None
+    assert out[1]['shipType']=='Bulk'
+    assert out[1]['grt']=='6522'
+    assert out[1]['kw'] is None
+
+
+def test_second_header_line_in_experience_table_is_dropped():
+    parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
+        ['NAME OF VESSEL','RANK','KIND OF SHIP','GRT','SIGN ON','SIGN OFF'],
+        ['ROUTE','RANK','G.R.T','K.W','SIGN ON','SIGN OFF'],
+        ['MV BETA','WPR','Bulk','6522','01/01/2024','30/05/2024']]}]}
+    out=normalize(parsed)['experience']
+    assert [e['vesselName'] for e in out]==['MV BETA']
+    assert out[0]['grt']=='6522'
+
+
+def test_group_header_above_real_column_labels_and_text_in_grt_column():
+    parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
+        ['', '', 'Kind of SHIP', 'Type of ENG', 'VESSEL', 'SIGN ON', 'TOTAL SEA'],
+        ['NAME OF VESSEL', 'RANK', 'G.R.T', 'K.W', 'ROUTE', 'SIGN OFF', 'SERVICE'],
+        ['MV BETA', 'WPR', 'G/C 6522', '3900', 'F.G.', '30/05/2024', '10M']]}]}
+    out=normalize(parsed)['experience']
+    assert len(out)==1
+    assert out[0]['vesselName']=='MV BETA'
+    assert out[0]['shipType']=='G/C'
+    assert out[0]['grt']=='6522'
+    assert out[0]['kw']=='3900'
+    assert out[0]['vesselRoute']=='F.G.'
+
+
+def test_ship_type_written_on_row_above_vessel_in_grt_column():
+    parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
+        ['NAME OF VESSEL','RANK','G.R.T','K.W','ROUTE','SIGN OFF','SERVICE'],
+        ['','','BULKCARRIER','','','',''],
+        ['MV GAMMA','A/B','11743','5180','O.G','30/05/2024','7M']]}]}
+    out=normalize(parsed)['experience']
+    assert len(out)==1
+    assert out[0]['vesselName']=='MV GAMMA'
+    assert out[0]['shipType']=='BULKCARRIER'
+    assert out[0]['grt']=='11743'
+
+
+def test_stacked_sign_on_off_and_ship_grt_columns():
+    parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
+        ['NAME OF VESSEL','RANK','Kind of SHIP / G.R.T','Type of ENG / K.W','VESSEL ROUTE','SIGN - ON / SIGN - OFF','TOTAL SEA SERVICE'],
+        ['','FITTER','G/C','5970','','24.04.2025',''],
+        ['MV DELTA','A/B','11743','5180','O.G','30.05.2025','7M']]}]}
+    out=normalize(parsed)['experience']
+    assert len(out)==1
+    assert out[0]['vesselName']=='MV DELTA'
+    assert out[0]['shipType']=='G/C'
+    assert out[0]['grt']=='11743'
+    assert out[0]['kw']=='5180'
+    assert out[0]['startDate']=='2025-04-24'
+    assert out[0]['endDate']=='2025-05-30'
+
+
+def test_ocr_garbled_header_keeps_label_above_for_dates():
+    parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
+        ['', '', 'Kind of SHIP', 'Type of ENG', 'VESSEL', 'SIGN ON', 'TOTAL SEA'],
+        ['NAME OF VESSEL', 'RANK', 'G.R.T', 'K.W', 'ROUTE', 'BIGN OFF', 'SERVICE'],
+        ['', 'A/B', 'BULK CARRIER', '', '', '17-04-2024', ''],
+        ['MV HS GLORY', '', '11743', '5180', 'O.G', '15.05.2024', '1 month']]}]}
+    out=normalize(parsed)['experience']
+    assert len(out)==1
+    assert out[0]['vesselName']=='MV HS GLORY'
+    assert out[0]['shipType']=='BULK CARRIER'
+    assert out[0]['grt']=='11743'
+    assert out[0]['startDate']=='2024-04-17'
+    assert out[0]['endDate']=='2024-05-15'
+
+
+def test_experience_ditto_marks_take_value_from_previous_vessel():
+    parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
+        ['NAME OF VESSEL','RANK','G.R.T','SIGN OFF','REASON','OFFICER','RATING'],
+        ['','','BULK CARRIER','03-05-2023','complete','CHINESE','MYANMAR'],
+        ['MV ONE','A/B','35906','23-12-2023','contract','',''],
+        ['MV TWO','A/B','25388','19-02-2023','и い','и い','и .'],
+        ['MV THREE','A/B','18061','08-12-2021','n -','い','٠'],
+        ['MV FOUR','A/B','22861','06-03-2018','CC','KOREAN','MYANMAR']]}]}
+    out=normalize(parsed)['experience']
+    assert [e['vesselName'] for e in out]==['MV ONE','MV TWO','MV THREE','MV FOUR']
+    assert out[0]['remarks']=='complete contract'
+    assert out[0]['officer']=='CHINESE' and out[0]['rating']=='MYANMAR'
+    for e in out[1:3]:
+        assert (e['remarks'],e['officer'],e['rating'])==('complete contract','CHINESE','MYANMAR')
+    assert (out[3]['remarks'],out[3]['officer'])==('CC','KOREAN')
+
+
+def test_owner_myanmar_agent_column_is_company_name():
+    parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
+        ['', '', 'Kind of SHIP', 'SIGN ON', 'OWNER'],
+        ['NAME OF VESSEL', 'RANK', 'G.R.T', 'BIGN OFF', 'MYANMAR AGENT'],
+        ['', 'A/B', 'BULK CARRIER', '26-08-2019', 'FAIR WAY co.'],
+        ['MV ONE', '', '33126', '19-08-2020', 'YAN BOW'],
+        ['MV TWO', 'A/B', '22861', '06-03-2018', 'a -']]}]}
+    out=normalize(parsed)['experience']
+    assert out[0]['companyName']=='FAIR WAY co. / YAN BOW'
+    assert out[1]['companyName']=='FAIR WAY co. / YAN BOW'
+
+
+def test_ditto_rule_is_two_characters_except_short_text_columns():
+    # Length only: up to two characters is a ditto, anything longer is a real value.
+    for v in ['MYANMAR','ABCD','','CC']: assert not _is_ditto(v)
+    for v in ['и い','и .','n -','h .','٠','い','〃','--','u']: assert _is_ditto(v)
+    # Digits are never dittos, whatever the length.
+    assert not _is_ditto('12') and not _is_ditto('1A')
+    # Short-text columns allow fragments up to four characters.
+    assert _is_ditto('so So',True) and not _is_ditto('ABCDE',True)
+
+
+def test_short_company_fragments_are_dittos_of_row_above():
+    parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
+        ['NAME OF VESSEL','RANK','G.R.T','OWNER / MYANMAR AGENT'],
+        ['MV ONE','A/B','35906','G - with us co.'],
+        ['MV TWO','A/B','18061','so So'],
+        ['MV THREE','A/B','33126','Se'],
+        ['MV FOUR','A/B','22861','u']]}]}
+    out=normalize(parsed)['experience']
+    assert [e['companyName'] for e in out]==['G - with us co.']*4
+
+
+def test_short_fragments_are_dittos_in_officer_and_rating_too():
+    parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
+        ['NAME OF VESSEL','RANK','G.R.T','OWNER / MYANMAR AGENT','MIXED CREW OFFICER','RATING'],
+        ['MV ONE','A/B','35906','G - with us co.','KOREAN','MYANMAR'],
+        ['MV TWO','A/B','18061','so So','и い','и .']]}]}
+    out=normalize(parsed)['experience']
+    assert (out[1]['companyName'],out[1]['officer'],out[1]['rating'])==('G - with us co.','KOREAN','MYANMAR')
