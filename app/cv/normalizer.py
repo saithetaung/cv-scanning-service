@@ -37,11 +37,11 @@ QUAL={'qualificationName':['name of document','document name','certificate name'
 'expireDate':['date of expiry','date of expire','expiry date','expire date']}
 EXP={'vesselName':['name of vessel','vessel name','vessel'],
 'rankPosition':['rank','rank position'], 'shipType':['kind of ship','type of ship'],
-'grt':['grt','g r t'], 'kw':['kw','k w','type of engine'],
+'grt':['grt','g r t'], 'kw':['kw','k w','type of engine','type of eng'],
 'vesselRoute':['vessel route','route'], 'startDate':['sign on','sign on date'],
 'endDate':['sign off','sign off date'], 'totalMonths':['total sea service','total months'],
 'remarks':['reason','remarks'], 'officer':['officer'], 'rating':['rating'],
-'companyName':['company name'], 'area':['area']}
+'companyName':['company name','owner','myanmar agent','owner myanmar agent'], 'area':['area']}
 
 
 def clean(s):
@@ -98,19 +98,29 @@ def _column_key(header, mapping):
         if any(len(clean(a))>=5 and (clean(a) in h or h in clean(a) and len(h)>=5) for a in aliases):return field
     return None
 
-def _table_records(table,mapping,min_cols=2,*,keep_empty_rows=False):
-    rows=table['rows'];out=[]
+def _table_records(table,mapping,min_cols=2,best_header=False,*,keep_empty_rows=False):
+    rows=table['rows'];out=[];found=[]
     for header_idx in range(min(4,len(rows))):
         columns={i:_column_key(h,mapping) for i,h in enumerate(rows[header_idx])}
         recognized=sum(bool(v) for v in columns.values())
-        if recognized<min_cols:continue
-        for row in rows[header_idx+1:]:
-            obj={field:None for field in mapping}
-            for ix,field in columns.items():
-                if field and ix<len(row) and row[ix].strip():obj[field]=row[ix].strip()
-            if keep_empty_rows or any(obj.values()) and not all(clean(v) in ('', 'no', 'date of issue') for v in obj.values()):out.append(obj)
-        return out
-    return []
+        if recognized>=min_cols:found.append((recognized,header_idx,columns))
+        if found and not best_header:break
+    if not found:return []
+    # Multi-line headers: a group row ('Kind of SHIP', 'VESSEL') can precede the real column labels; take the richest row.
+    _,header_idx,columns=max(found,key=lambda f:f[0]) if best_header else found[0]
+    if best_header:
+        # A column whose label is OCR-garbled on the main header row (e.g. 'BIGN OFF') keeps the label above it ('SIGN ON').
+        for ix in columns:
+            for k in range(header_idx-1,-1,-1):
+                if columns[ix]:break
+                label=rows[k][ix] if ix<len(rows[k]) else ''
+                columns[ix]=_column_key(label,mapping)
+    for row in rows[header_idx+1:]:
+        obj={field:None for field in mapping}
+        for ix,field in columns.items():
+            if field and ix<len(row) and row[ix].strip():obj[field]=row[ix].strip()
+        if keep_empty_rows or any(obj.values()) and not all(clean(v) in ('', 'no', 'date of issue') for v in obj.values()):out.append(obj)
+    return out
 
 def _plausible_qualification_value(field, value):
     if not value:
@@ -199,6 +209,41 @@ def _relationship_from_lines(lines):
     return None
 
 
+HEADER_LABELS={clean(a) for aliases in EXP.values() for a in aliases}|{'route','service','sign off','sign on','type of ship','type of engine'}
+
+def _is_header_row(e):
+    """A second header line (e.g. 'ROUTE | SIGN OFF | G.R.T | K.W | SERVICE') is read as data; drop it."""
+    values=[clean(v) for v in e.values() if v]
+    return sum(v in HEADER_LABELS for v in values)>=2
+
+EXP_JOIN=('remarks','officer','rating','companyName')
+EXP_DITTO=('companyName','remarks','officer','rating')
+SHORT_DITTO=('companyName','officer','rating')  # columns where short OCR fragments are dittos
+REAL_SHORT=('CC',)  # real two-letter values, never dittos ('CC' = Complete Contract)
+
+def _is_ditto(value, short_text=False):
+    """Handwritten ditto (〃) as OCR'd, judged by length alone: after removing spaces, a value of
+    two characters or fewer is a ditto (4 or fewer in short-text columns, SHORT_DITTO). Values
+    containing a digit are never dittos."""
+    s=re.sub(r'\s+','',str(value or ''))
+    if not s or re.search(r'[0-9]',s) or s.upper() in REAL_SHORT:return False
+    return len(s)<=(4 if short_text else 2)
+
+def _split_ship_grt(e):
+    """Merged 'Kind of Ship' / 'GRT' cell: the number is GRT, the text is the ship type. Textract may place the pair in either column."""
+    s=e.get('shipType')
+    if s and not e.get('grt'):
+        nums=re.findall(r'\d[\d,.]*',s)
+        if nums:
+            e['grt']=nums[0]
+            e['shipType']=re.sub(r'\s+',' ',re.sub(r'\d[\d,.]*','',s)).strip(' ,;:-/') or None
+    g=e.get('grt')
+    if g and re.search(r'[A-Za-z]',g):
+        nums=re.findall(r'\d[\d,.]*',g)
+        text=re.sub(r'\s+',' ',re.sub(r'\d[\d,.]*','',g)).strip(' ,;:-/')
+        if not e.get('shipType'):e['shipType']=text or None
+        e['grt']=nums[0] if nums else None
+
 def normalize(parsed):
     data={field:None for field in FIELDS};data['qualifications']=[];data['experience']=[]
     pairs=_kv_pairs(parsed)
@@ -219,9 +264,29 @@ def normalize(parsed):
               'traningDate':date(q.get('traningDate')),'expireDate':date(q.get('expireDate')),
               'licenseNumber':license_number(q.get('licenseNumber')), 'remarks':None,
               'certificateAttachOthers':[],'fileUrl':None})
-        es=_table_records(table,EXP,3)
+        es=_table_records(table,EXP,3,best_header=True)
+        # Stacked cells: a nameless row above a vessel holds its ship type and sign-on date (the header shares
+        # 'Kind of SHIP / G.R.T' and 'SIGN-ON / SIGN-OFF' columns); the vessel row holds GRT and sign-off.
+        upper=None
         for e in es:
-            if not e.get('vesselName'):continue
+            if _is_header_row(e):continue
+            _split_ship_grt(e)
+            if not e.get('vesselName'):
+                upper=e;continue
+            if upper:
+                if upper.get('startDate') or upper.get('endDate'):
+                    e['endDate']=e.get('endDate') or e.get('startDate')
+                    e['startDate']=upper.get('startDate') or upper.get('endDate')
+                for key in EXP_JOIN:  # handwriting spanning both lines, e.g. 'complete' / 'contract'
+                    parts=[v for v in (upper.get(key),e.get(key)) if v and not _is_ditto(v,key in SHORT_DITTO)]
+                    if parts:e[key]=(' / ' if key=='companyName' else ' ').join(parts)  # 'OWNER / MYANMAR AGENT'
+                    elif upper.get(key) and not e.get(key):e[key]=upper[key]
+                for key in ('rankPosition','shipType','kw','grt','totalMonths','vesselRoute','area'):
+                    if not e.get(key) and upper.get(key):e[key]=upper[key]
+            upper=None
+            prev=data['experience'][-1] if data['experience'] else {}
+            for key in EXP_DITTO:
+                if e.get(key) and _is_ditto(e[key],key in SHORT_DITTO):e[key]=prev.get(key)
             e['rankPosition']=rank(e.get('rankPosition'))
             for key in ('startDate','endDate'):e[key]=date(e.get(key))
             # Do not guess duration from OCR if unreadable.
