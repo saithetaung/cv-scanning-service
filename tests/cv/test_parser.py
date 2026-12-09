@@ -4,8 +4,8 @@ from app.cv.normalizer import rank,normalize,_is_ditto
 from app.cv.parser import parse_pages
 
 def test_rank_mapping():
-    assert rank('WPR')=='WIPPER'
-    assert rank('WIPR')=='WIPPER'
+    assert rank('WPR')=='Wiper (WPR)'
+    assert rank('WIPR')=='Wiper (WPR)'
     assert rank('possibly nonsense')=='possibly nonsense'
 
 def test_forms_extraction():
@@ -247,7 +247,7 @@ def test_sea_service_table():
         ['NAME OF VESSEL','RANK','KIND OF SHIP','GRT','SIGN ON','SIGN OFF'],
         ['MV HANTHAR','WPR','Bulk','6522','01/01/2024','30/05/2024']]}]}
     out=normalize(parsed)['experience'][0]
-    assert out['rankPosition']=='WIPPER'
+    assert out['rankPosition']=='Wiper (WPR)'
     assert out['vesselName']=='MV HANTHAR'
     assert out['startDate']=='2024-01-01'
 
@@ -351,7 +351,7 @@ def test_experience_ditto_marks_take_value_from_previous_vessel():
     # Rank is a ditto column: a ditto rank takes the row above.
     rank_rows={'rows':[['NAME OF VESSEL','RANK','G.R.T'],['MV A','OLR','1'],['MV B','n -','2'],['MV C','A/B','3']]}
     ranks=[e['rankPosition'] for e in normalize({'forms':[],'lines':[],'tables':[rank_rows]})['experience']]
-    assert ranks==['OILER','OILER','A/B']
+    assert ranks==['Oiler (OLR)','Oiler (OLR)','Able Seaman (AB)']
 
 
 def test_owner_myanmar_agent_column_is_company_name():
@@ -373,7 +373,7 @@ def test_ocr_rank_header_and_oiler_abbreviations_are_mapped():
         ['MV ONE','OLR','35906','23-12-2023'],
         ['MV TWO','DLR','25388','19-02-2023']]}]}
     out=normalize(parsed)['experience']
-    assert [e['rankPosition'] for e in out]==['OILER','OILER']
+    assert [e['rankPosition'] for e in out]==['Oiler (OLR)','Oiler (OLR)']
 
 
 def test_sign_on_and_sign_off_in_one_cell_are_split():
@@ -448,7 +448,7 @@ def test_non_latin_ocr_junk_is_dropped_from_experience_columns_except_rank_and_c
     out=normalize(parsed)['experience']
     assert out[0]['vesselRoute'] is None and out[0]['officer'] is None
     assert out[1]['vesselRoute']=='Singapore' and out[1]['officer']=='Chief'
-    assert [e['rankPosition'] for e in out]==['A/B','A/B']  # rank is not touched by this rule
+    assert [e['rankPosition'] for e in out]==['Able Seaman (AB)','Able Seaman (AB)']
 
 
 def test_sign_dates_with_comma_and_missing_separator_are_split_and_parsed():

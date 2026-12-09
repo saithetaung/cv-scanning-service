@@ -1,14 +1,8 @@
-"""Conservative non-LLM CV field mapping. Unknown labels and OCR text are preserved."""
+"""Conservative CV mapping; known ranks use backend labels, readable new ranks pass through."""
 import re
-from difflib import SequenceMatcher
 from datetime import datetime
 from .parser import parse_pages
-
-# IMPORTANT: Replace backend enum list with authoritative values before production.
-RANK_ALIASES={'WPR':'WIPPER','WIPR':'WIPPER','WIPER':'WIPPER','WIPPER':'WIPPER',
-'BOSUN':'BOATSWAIN','BSN':'BOATSWAIN','C/O':'CHIEF OFFICER','2/O':'SECOND OFFICER',
-'OLR':'OILER','DLR':'OILER'}  # OCR of OILER seen in a scan
-RANK_VALUES=['WIPER','BOATSWAIN','FITTER','ABLE SEAFARER','CHIEF OFFICER','SECOND OFFICER','THIRD OFFICER','MASTER','CHIEF ENGINEER','SECOND ENGINEER','THIRD ENGINEER','OILER','MESSMAN','COOK']
+from .ranks import rank
 
 PERSONAL={
 'companyCode':['company code'], 'phoneNumber':['contact tel','telephone','mobile','phone'],
@@ -47,15 +41,6 @@ EXP={'vesselName':['name of vessel','vessel name','vessel'],
 
 def clean(s):
     return re.sub(r'[^a-z0-9]+',' ',str(s or '').lower()).strip()
-
-def rank(value):
-    if not value:return None
-    raw=str(value).strip();norm=raw.upper().strip()
-    if norm in RANK_ALIASES:return RANK_ALIASES[norm]
-    if norm in RANK_VALUES:return norm
-    scores=sorted(((SequenceMatcher(None,clean(norm),clean(v)).ratio(),v) for v in RANK_VALUES),reverse=True)
-    if scores and scores[0][0]>=0.95 and (len(scores)==1 or scores[0][0]-scores[1][0]>=0.12):return scores[0][1]
-    return raw
 
 def date(value):
     if value is None:return None
@@ -258,9 +243,12 @@ def _is_ditto(value, column=None):
     two or more Latin letters are a real code (C.C, AC), never a ditto. In the company column, OCR fragments
     of up to 4 characters (e.g. 'منا u') are dittos too."""
     s=re.sub(r'\s+','',str(value or ''))
+    if column=='rankPosition':
+        # Only explicit ditto marks and the observed "n -" transcription copy
+        # a previous rank. Unreadable short text such as "?" must stay unknown.
+        return bool(re.fullmatch(r'[\u3003"\u201c\u201d]{1,2}',s)) or s.lower()=='n-'
     if not s or re.search(r'[0-9]',s) or s.upper() in REAL_SHORT:return False
     if column=='remarks' and len(re.findall(r'[A-Za-z]',s))>=2:return False
-    if column=='rankPosition' and len(re.findall(r'[A-Za-z]',s))>=2:return False  # 'OLR', 'A/B' are ranks
     return 1<=len(s)<=3
 
 def _latin_only(value):
