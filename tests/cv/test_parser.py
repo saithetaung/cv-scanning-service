@@ -344,9 +344,14 @@ def test_experience_ditto_marks_take_value_from_previous_vessel():
     assert [e['vesselName'] for e in out]==['MV ONE','MV TWO','MV THREE','MV FOUR']
     assert out[0]['remarks']=='complete contract'
     assert out[0]['officer']=='CHINESE' and out[0]['rating']=='MYANMAR'
-    for e in out[1:3]:
-        assert (e['remarks'],e['officer'],e['rating'])==('complete contract','CHINESE','MYANMAR')
+    # Remarks, officer and rating are no longer ditto columns: raw marks are kept.
+    assert (out[1]['remarks'],out[1]['officer'],out[1]['rating'])==(None,None,None)  # not ditto columns: junk dropped
+    assert (out[2]['remarks'],out[2]['officer'],out[2]['rating'])==(None,None,None)  # not ditto columns: junk dropped
     assert (out[3]['remarks'],out[3]['officer'])==('CC','KOREAN')
+    # Rank is a ditto column: a ditto rank takes the row above.
+    rank_rows={'rows':[['NAME OF VESSEL','RANK','G.R.T'],['MV A','OLR','1'],['MV B','n -','2'],['MV C','A/B','3']]}
+    ranks=[e['rankPosition'] for e in normalize({'forms':[],'lines':[],'tables':[rank_rows]})['experience']]
+    assert ranks==['OILER','OILER','A/B']
 
 
 def test_owner_myanmar_agent_column_is_company_name():
@@ -361,31 +366,251 @@ def test_owner_myanmar_agent_column_is_company_name():
     assert out[1]['companyName']=='FAIR WAY co. / YAN BOW'
 
 
-def test_ditto_rule_is_two_characters_except_short_text_columns():
-    # Length only: up to two characters is a ditto, anything longer is a real value.
-    for v in ['MYANMAR','ABCD','','CC']: assert not _is_ditto(v)
-    for v in ['и い','и .','n -','h .','٠','い','〃','--','u']: assert _is_ditto(v)
+def test_ocr_rank_header_and_oiler_abbreviations_are_mapped():
+    # Scan read the RANK header as 'BANK' and OILER as 'OLR' / 'DLR'.
+    parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
+        ['NAME OF VESSEL','BANK','G.R.T','SIGN OFF'],
+        ['MV ONE','OLR','35906','23-12-2023'],
+        ['MV TWO','DLR','25388','19-02-2023']]}]}
+    out=normalize(parsed)['experience']
+    assert [e['rankPosition'] for e in out]==['OILER','OILER']
+
+
+def test_sign_on_and_sign_off_in_one_cell_are_split():
+    # Scan put both dates in the SIGN OFF column, e.g. '21.1.2016 23.6.2016'.
+    parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
+        ['NAME OF VESSEL','RANK','G.R.T','SIGN OFF'],
+        ['MV ONE','OLR','35906','21.1.2016 23.6.2016'],
+        ['MV TWO','OLR','25388','31. 8. 2019']]}]}
+    out=normalize(parsed)['experience']
+    assert (out[0]['startDate'],out[0]['endDate'])==('2016-01-21','2016-06-23')
+    assert out[1]['endDate']=='2019-08-31' and out[1]['startDate'] is None
+
+
+def test_remark_codes_with_two_letters_are_kept():
+    # Remarks codes such as 'ac' or 'C.C' are real values; marks like 'n -' stay dittos.
+    assert not _is_ditto('ac','remarks') and not _is_ditto('C. C','remarks')
+    assert _is_ditto('n -','remarks') and _is_ditto('и .','remarks')
+    assert _is_ditto('ac') and not _is_ditto('ABCD','remarks')
+    parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
+        ['NAME OF VESSEL','RANK','REASON'],
+        ['MV ONE','OLR','C.C'],
+        ['MV TWO','OLR','ac']]}]}
+    out=normalize(parsed)['experience']
+    assert [e['remarks'] for e in out]==['C.C','ac']
+
+
+def test_remark_code_ocr_variants_are_one_code():
+    from app.cv.normalizer import _clean_remark_code
+    assert _clean_remark_code('F:C')=='F.C' and _clean_remark_code('F. C')=='F.C'
+    assert _clean_remark_code('F.C, C.C')=='F.C,C.C' and _clean_remark_code('C.C')=='C.C'
+    assert _clean_remark_code('C C')=='CC' and _clean_remark_code('F:C,C.C')=='F.C,C.C'
+    assert _clean_remark_code('complete contract')=='complete contract'
+
+
+def test_ditto_rule_is_one_to_three_characters():
+    # 1 to 3 characters (spaces ignored) is a ditto; 4+ characters is real text.
+    for v in ['MYANMAR','ABCD','so So','']: assert not _is_ditto(v)
+    for v in ['и い','и .','n -','h .','٠','い','〃','--','u','ABC','MA']: assert _is_ditto(v)
     # Digits are never dittos, whatever the length.
     assert not _is_ditto('12') and not _is_ditto('1A')
-    # Short-text columns allow fragments up to four characters.
-    assert _is_ditto('so So',True) and not _is_ditto('ABCDE',True)
+    # 'CC' (Complete Contract) is a real value, not a ditto.
+    assert not _is_ditto('CC') and not _is_ditto('C.C') and not _is_ditto('c.c')
 
 
 def test_short_company_fragments_are_dittos_of_row_above():
     parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
         ['NAME OF VESSEL','RANK','G.R.T','OWNER / MYANMAR AGENT'],
         ['MV ONE','A/B','35906','G - with us co.'],
-        ['MV TWO','A/B','18061','so So'],
+        ['MV TWO','A/B','18061','So'],
         ['MV THREE','A/B','33126','Se'],
         ['MV FOUR','A/B','22861','u']]}]}
     out=normalize(parsed)['experience']
     assert [e['companyName'] for e in out]==['G - with us co.']*4
 
 
-def test_short_fragments_are_dittos_in_officer_and_rating_too():
+def test_four_char_company_ocr_fragment_is_not_ditto_any_more():
+    # Company ditto limit is 3 characters (after removing spaces). A 4-character OCR fragment is not a ditto,
+    # and company gets the Latin-only cleanup, so only 'u' is left, which is not a value: null.
+    parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
+        ['NAME OF VESSEL','RANK','G.R.T','OWNER / MYANMAR AGENT'],
+        ['MV ONE','A/B','35906','G - with us co.'],
+        ['MV TWO','A/B','18061','منا u']]}]}
+    out=normalize(parsed)['experience']
+    assert [e['companyName'] for e in out]==['G - with us co.',None]
+
+
+def test_non_latin_ocr_junk_is_dropped_from_experience_columns_except_rank_and_company():
+    parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
+        ['NAME OF VESSEL','RANK','ROUTE','OFFICER'],
+        ['MV ONE','A/B','ما','ما'],
+        ['MV TWO','A/B','ما  Singapore','Chief ما']]}]}
+    out=normalize(parsed)['experience']
+    assert out[0]['vesselRoute'] is None and out[0]['officer'] is None
+    assert out[1]['vesselRoute']=='Singapore' and out[1]['officer']=='Chief'
+    assert [e['rankPosition'] for e in out]==['A/B','A/B']  # rank is not touched by this rule
+
+
+def test_sign_dates_with_comma_and_missing_separator_are_split_and_parsed():
+    # OCR wrote '.' as ',' and dropped one separator: both dates must still split and parse.
+    parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
+        ['NAME OF VESSEL','RANK','G.R.T','SIGN ON / OFF'],
+        ['MV ONE','A/B','35906','2610,2025 27,07,2026'],
+        ['MV TWO','A/B','18061','31,02,2026 01,03,2026']]}]}
+    out=normalize(parsed)['experience']
+    assert (out[0]['startDate'],out[0]['endDate'])==('2025-10-26','2026-07-27')
+    assert out[1]['startDate']=='31,02,2026'  # 31 February is not a date: raw OCR kept
+    assert out[1]['endDate']=='2026-03-01'
+
+
+def test_reversed_layout_keeps_grt_and_dates_with_their_vessel():
+    # Name and ship type on one row, GRT / kW / sign-off on the row below; the next vessel follows.
+    parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
+        ['NAME OF VESSEL','RANK','KIND OF SHIP','G.R.T','K.W','SIGN ON / OFF'],
+        ['MV ONE','E/E','CONTAINER','','WARTSILA','05/02/2025'],
+        ['','','','45159','SRT-FLEX 25040','04/11/2025'],
+        ['MV TWO','E/E','CONTAINER','','MAN','05/01/2022'],
+        ['','','','9870','MEB 6700','28/11/2022']]}]}
+    out=normalize(parsed)['experience']
+    assert [e['vesselName'] for e in out]==['MV ONE','MV TWO']
+    assert (out[0]['shipType'],out[0]['grt'],out[0]['startDate'],out[0]['endDate'])==('CONTAINER','45159','2025-02-05','2025-11-04')
+    assert (out[1]['shipType'],out[1]['grt'],out[1]['startDate'],out[1]['endDate'])==('CONTAINER','9870','2022-01-05','2022-11-28')
+
+
+def test_name_fragment_on_grt_row_still_pairs_with_vessel_above():
+    # The GRT row's name cell holds only 'M.V' (a spill-over of the name above), so it is a continuation.
+    parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
+        ['NAME OF VESSEL','RANK','KIND OF SHIP','G.R.T','K.W','SIGN ON / OFF'],
+        ['MV NOBLE SW','3/E','G/C','','B&W 6135','14/04/2017'],
+        ['M.V','3/E','','8451','MC 3900','20/01/2018']]}]}
+    out=normalize(parsed)['experience']
+    assert len(out)==1
+    assert (out[0]['vesselName'],out[0]['shipType'],out[0]['grt'],out[0]['startDate'],out[0]['endDate'])==('MV NOBLE SW','G/C','8451','2017-04-14','2018-01-20')
+
+
+def test_total_sea_service_is_kept_as_string():
+    parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
+        ['NAME OF VESSEL','RANK','G.R.T','SIGN OFF','TOTAL SEA SERVICE'],
+        ['MV ONE','E/E','35906','23-12-2023','10M 23D'],
+        ['MV TWO','E/E','25388','19-02-2023','9M'],
+        ['MV THREE','E/E','18061','08-12-2021','']]}]}
+    out=normalize(parsed)['experience']
+    assert [e['totalMonths'] for e in out]==['10M 23D','9M',None]
+
+
+def test_vessel_name_on_two_lines_is_one_vessel():
+    # Upper line of the name sits on the ship type / sign-on row (no GRT, kW, months); the lower line on the GRT row.
+    parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
+        ['NAME OF VESSEL','RANK','KIND OF SHIP / G.R.T','K.W','SIGN ON / OFF','OWNER / MYANMAR AGENT','TOTAL SEA SERVICE'],
+        ['MV. ONE','A/B','BULK CARRIER','7300 kw','03/05/2023','G CO.',''],
+        ['','','35906','','23/12/2023','','7 months'],
+        ['ALPHA','','BULK CARRIER','','25/07/2018','T.P co.',''],
+        ['MV. BETA','A/B','50617','12950 KW','06/04/2019','YANGON','9 months']]}]}
+    out=normalize(parsed)['experience']
+    assert [e['vesselName'] for e in out]==['MV. ONE','MV. ALPHA BETA']
+    v=out[1]
+    assert (v['startDate'],v['endDate'],v['shipType'],v['grt'])==('2018-07-25','2019-04-06','BULK CARRIER','50617')
+    assert v['companyName']=='T.P co. / YANGON' and v['totalMonths']=='9 months'
+
+
+def test_route_is_not_a_ditto_column():
+    # Route codes ('O.G', 'W.W') are kept; a lone mark is junk and becomes null (it does not copy the row above).
+    parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
+        ['NAME OF VESSEL','RANK','G.R.T','ROUTE'],
+        ['MV ONE','A/B','35906','O.G'],
+        ['MV TWO','A/B','18061','u'],
+        ['MV THREE','A/B','22861','W.W']]}]}
+    out=normalize(parsed)['experience']
+    assert [e['vesselRoute'] for e in out]==['O.G',None,'W.W']
+
+
+def test_ditto_is_only_applied_to_rank_and_company():
+    # Officer and rating are not ditto columns: their OCR junk ('и い') is dropped, not copied from the row above.
     parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
         ['NAME OF VESSEL','RANK','G.R.T','OWNER / MYANMAR AGENT','MIXED CREW OFFICER','RATING'],
         ['MV ONE','A/B','35906','G - with us co.','KOREAN','MYANMAR'],
-        ['MV TWO','A/B','18061','so So','и い','и .']]}]}
+        ['MV TWO','A/B','18061','So','и い','и .']]}]}
     out=normalize(parsed)['experience']
-    assert (out[1]['companyName'],out[1]['officer'],out[1]['rating'])==('G - with us co.','KOREAN','MYANMAR')
+    assert (out[1]['companyName'],out[1]['officer'],out[1]['rating'])==('G - with us co.',None,None)
+
+
+def test_name_first_vessel_second_line_below_belongs_to_that_vessel():
+    # Name row first, then its second line (company, route, sign-off). The second line must not move to the next vessel.
+    parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
+        ['NAME OF VESSEL','RANK','G.R.T','SIGN ON','OWNER'],
+        ['MV ONE','A/B','35906','01/01/2024','G - with us co.'],
+        ['','','','15/05/2024',''],
+        ['MV TWO','A/B','18061','20/05/2024','OTHER CO.']]}]}
+    out=normalize(parsed)['experience']
+    assert [e['vesselName'] for e in out]==['MV ONE','MV TWO']
+    assert out[0]['companyName']=='G - with us co.' and out[0]['endDate']=='2024-05-15'
+    assert out[1]['companyName']=='OTHER CO.'
+
+
+def test_group_label_vessel_does_not_claim_route_column():
+    # 'VESSEL' is a group label above 'ROUTE'; the vessel name must stay in the 'NAME OF VESSEL' column.
+    parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
+        ['NAME OF VESSEL','RANK','G.R.T','VESSEL'],
+        ['','','','ROUTE'],
+        ['MV ONE','A/B','35906','O.G']]}]}
+    out=normalize(parsed)['experience']
+    assert out[0]['vesselName']=='MV ONE' and out[0]['vesselRoute']=='O.G'
+
+
+def test_upper_row_above_named_vessel_is_not_taken_as_second_line_of_previous_vessel():
+    # Name-first vessel 1 with its second line, then vessel 2 has an upper row (ship type text) above its name row.
+    parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
+        ['NAME OF VESSEL','RANK','Kind of SHIP','SIGN ON','OWNER'],
+        ['MV ONE','A/B','35906','01/01/2024','G - with us co.'],
+        ['','','','15/05/2024',''],
+        ['','','BULK CARRIER','10/06/2024',''],
+        ['MV TWO','A/B','18061','20/06/2024','OTHER CO.']]}]}
+    out=normalize(parsed)['experience']
+    assert [e['vesselName'] for e in out]==['MV ONE','MV TWO']
+    assert out[0]['companyName']=='G - with us co.' and out[0]['endDate']=='2024-05-15'
+    assert out[1]['shipType']=='BULK CARRIER'
+
+
+def test_columns_labelled_only_on_second_header_line_are_mapped():
+    # Group row is chosen as header (more labels); REASON / OFFICER / RATING exist only on the label row below it.
+    parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
+        ['NAME OF VESSEL','RANK','Kind of SHIP','Type of ENG','SIGN ON','TOTAL SEA','','MIXED CREW','STATUS','OWNER'],
+        ['','','G.R.T','K.W','SIGN OFF','SERVICE','REASON','OFFICER','RATING',''],
+        ['MV ONE','A/B','35906','6400','01/01/2024','5 m','F.C','Myanmar','Korea','G - with us co.']]}]}
+    out=normalize(parsed)['experience']
+    assert out[0]['officer']=='Myanmar' and out[0]['rating']=='Korea' and out[0]['remarks']=='F.C'
+
+
+def test_kw_number_wins_over_engine_type_text_on_the_other_line():
+    # 'Type of ENG / K.W': the name row has the engine type, its second line has the power.
+    parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
+        ['NAME OF VESSEL','RANK','G.R.T','Type of ENG','SIGN ON'],
+        ['MV ONE','A/B','35906','2STROKE','01/01/2024'],
+        ['','','','6400','15/05/2024']]}]}
+    out=normalize(parsed)['experience']
+    assert out[0]['kw']=='6400'
+
+
+def test_reversed_layout_grt_row_is_not_taken_as_second_line():
+    # Name row without GRT, GRT row below: the reversed layout, handled by _reorder_vessel_rows. The name row's
+    # date is the sign-on and the GRT row's date is the sign-off.
+    parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
+        ['NAME OF VESSEL','RANK','Kind of SHIP','G.R.T','SIGN ON'],
+        ['MV ONE','A/B','BULK','','01/01/2024'],
+        ['','','','35906','15/05/2024']]}]}
+    out=normalize(parsed)['experience']
+    assert out[0]['vesselName']=='MV ONE' and out[0]['grt']=='35906'
+    assert out[0]['startDate']=='2024-01-01' and out[0]['endDate']=='2024-05-15'
+
+
+def test_nameless_row_after_complete_vessel_is_upper_row_of_next_vessel():
+    # Vessel 1 already has both dates, so the nameless row is vessel 2's upper row (ship type, sign-on).
+    parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
+        ['NAME OF VESSEL','RANK','Kind of SHIP','SIGN ON','SIGN OFF'],
+        ['MV ONE','A/B','BULK','01/01/2024','15/05/2024'],
+        ['','','TANKER','01/06/2024',''],
+        ['MV TWO','A/B','','','30/09/2024']]}]}
+    out=normalize(parsed)['experience']
+    assert [e['vesselName'] for e in out]==['MV ONE','MV TWO']
+    assert out[0]['shipType']=='BULK' and out[1]['shipType']=='TANKER'
+    assert out[1]['startDate']=='2024-06-01' and out[1]['endDate']=='2024-09-30'

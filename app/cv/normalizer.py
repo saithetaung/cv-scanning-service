@@ -6,7 +6,8 @@ from .parser import parse_pages
 
 # IMPORTANT: Replace backend enum list with authoritative values before production.
 RANK_ALIASES={'WPR':'WIPPER','WIPR':'WIPPER','WIPER':'WIPPER','WIPPER':'WIPPER',
-'BOSUN':'BOATSWAIN','BSN':'BOATSWAIN','C/O':'CHIEF OFFICER','2/O':'SECOND OFFICER'}
+'BOSUN':'BOATSWAIN','BSN':'BOATSWAIN','C/O':'CHIEF OFFICER','2/O':'SECOND OFFICER',
+'OLR':'OILER','DLR':'OILER'}  # OCR of OILER seen in a scan
 RANK_VALUES=['WIPER','BOATSWAIN','FITTER','ABLE SEAFARER','CHIEF OFFICER','SECOND OFFICER','THIRD OFFICER','MASTER','CHIEF ENGINEER','SECOND ENGINEER','THIRD ENGINEER','OILER','MESSMAN','COOK']
 
 PERSONAL={
@@ -36,7 +37,7 @@ QUAL={'qualificationName':['name of document','document name','certificate name'
 'traningDate':['date of issue','issue date','issued date'],
 'expireDate':['date of expiry','date of expire','expiry date','expire date']}
 EXP={'vesselName':['name of vessel','vessel name','vessel'],
-'rankPosition':['rank','rank position'], 'shipType':['kind of ship','type of ship'],
+'rankPosition':['rank','rank position','bank'], 'shipType':['kind of ship','type of ship'],  # 'bank' = OCR of RANK seen in a scan
 'grt':['grt','g r t'], 'kw':['kw','k w','type of engine','type of eng'],
 'vesselRoute':['vessel route','route'], 'startDate':['sign on','sign on date'],
 'endDate':['sign off','sign off date'], 'totalMonths':['total sea service','total months'],
@@ -115,6 +116,26 @@ def _table_records(table,mapping,min_cols=2,best_header=False,*,keep_empty_rows=
                 if columns[ix]:break
                 label=rows[k][ix] if ix<len(rows[k]) else ''
                 columns[ix]=_column_key(label,mapping)
+        # The chosen row can be the group row: columns labelled only on the label row below it ('REASON', 'OFFICER',
+        # 'RATING' under 'MIXED CREW / STATUS') take that label. Only a row with 2+ known labels counts as a label row.
+        for k in range(header_idx+1,min(4,len(rows))):
+            below={i:_column_key(h,mapping) for i,h in enumerate(rows[k])}
+            if sum(bool(v) for v in below.values())<2:break
+            for ix,field in below.items():
+                if field and not columns.get(ix) and field not in columns.values():columns[ix]=field
+        # A group label ('VESSEL' over 'ROUTE') can claim a field that a longer label already holds ('NAME OF VESSEL').
+        # Keep the longer label; the other column takes its label from the header row below, if that row has one.
+        for field in set(v for v in columns.values() if v):
+            ixs=[ix for ix in columns if columns[ix]==field]
+            if len(ixs)<2:continue
+            def _label_len(ix):return max(len(str(rows[k][ix])) for k in range(min(4,len(rows))) if ix<len(rows[k]))
+            keep=max(ixs,key=_label_len)
+            for ix in ixs:
+                if ix==keep:continue
+                columns[ix]=None
+                for k in range(header_idx+1,min(4,len(rows))):
+                    lower=_column_key(rows[k][ix] if ix<len(rows[k]) else '',mapping)
+                    if lower and lower!=field:columns[ix]=lower;break
     for row in rows[header_idx+1:]:
         obj={field:None for field in mapping}
         for ix,field in columns.items():
@@ -217,17 +238,37 @@ def _is_header_row(e):
     return sum(v in HEADER_LABELS for v in values)>=2
 
 EXP_JOIN=('remarks','officer','rating','companyName')
-EXP_DITTO=('companyName','remarks','officer','rating')
-SHORT_DITTO=('companyName','officer','rating')  # columns where short OCR fragments are dittos
-REAL_SHORT=('CC',)  # real two-letter values, never dittos ('CC' = Complete Contract)
+EXP_DITTO=('rankPosition','companyName')  # ditto logic applies only to rank and owner / myanmar agent
+EXP_TEXT_CLEAN_SKIP=('rankPosition',)  # rank keeps its own ditto handling; every other column, company included, gets _latin_only
+REAL_SHORT=('CC','C.C')  # real short values, never dittos ('CC' / 'C.C' = Complete Contract)
 
-def _is_ditto(value, short_text=False):
-    """Handwritten ditto (〃) as OCR'd, judged by length alone: after removing spaces, a value of
-    two characters or fewer is a ditto (4 or fewer in short-text columns, SHORT_DITTO). Values
-    containing a digit are never dittos."""
+REMARK_CODE=re.compile(r'[A-Za-z](?:[.,:\s]+[A-Za-z])+')  # F.C, F:C, F C, F.C,C.C
+
+def _clean_remark_code(value):
+    """A code is single letters separated by dots, commas, colons or spaces. Colons become dots and
+    spaces are dropped, so 'F:C', 'F. C' and 'F.C, C.C' become 'F.C', 'F.C' and 'F.C,C.C'."""
+    v=str(value or '').strip()
+    if not REMARK_CODE.fullmatch(v):return value
+    return re.sub(r'\s+','',v).replace(':','.')
+
+def _is_ditto(value, column=None):
+    """A ditto mark (〃) as OCR'd: after removing spaces, 1 to 3 characters with no digits.
+    A ditto means 'same as the row above', so the cell takes the previous value and the
+    mark itself is never output. Values of 4+ characters are real text. In the remarks column,
+    two or more Latin letters are a real code (C.C, AC), never a ditto. In the company column, OCR fragments
+    of up to 4 characters (e.g. 'منا u') are dittos too."""
     s=re.sub(r'\s+','',str(value or ''))
     if not s or re.search(r'[0-9]',s) or s.upper() in REAL_SHORT:return False
-    return len(s)<=(4 if short_text else 2)
+    if column=='remarks' and len(re.findall(r'[A-Za-z]',s))>=2:return False
+    if column=='rankPosition' and len(re.findall(r'[A-Za-z]',s))>=2:return False  # 'OLR', 'A/B' are ranks
+    return 1<=len(s)<=3
+
+def _latin_only(value):
+    # OCR of handwritten marks in other scripts (e.g. 'ما') is not data: keep Latin letters, digits and common punctuation.
+    if value is None:return None
+    s=re.sub(r"[^A-Za-z0-9\s.,;:/&()'\-+%]",'',str(value))
+    s=re.sub(r'\s+',' ',s).strip(' ,;:-/')
+    return s if len(re.findall(r'[A-Za-z0-9]',s))>=2 else None  # a lone letter left from a mark ('n -') is junk too
 
 def _split_ship_grt(e):
     """Merged 'Kind of Ship' / 'GRT' cell: the number is GRT, the text is the ship type. Textract may place the pair in either column."""
@@ -243,6 +284,94 @@ def _split_ship_grt(e):
         text=re.sub(r'\s+',' ',re.sub(r'\d[\d,.]*','',g)).strip(' ,;:-/')
         if not e.get('shipType'):e['shipType']=text or None
         e['grt']=nums[0] if nums else None
+
+# Sign dates are day-first. OCR writes '.' as ',' or drops it ('27,07,2026', '2610,2025'), so the separator is optional.
+DATE_TOKEN=re.compile(r'(\d{1,2})[\s./,-]*(\d{1,2})[\s./,-]*(\d{4})')
+
+def _sign_date(value):
+    """Experience sign-on / sign-off date. Parsed only when the day, month and year form a real date; otherwise raw OCR."""
+    if value is None:return None
+    s=str(value).strip()
+    m=DATE_TOKEN.fullmatch(s)
+    if not m:return date(s)
+    d,mo,y=(int(x) for x in m.groups())
+    try:return datetime(y,mo,d).date().isoformat()
+    except ValueError:return s
+
+def _reorder_vessel_rows(es):
+    """Some scans put the vessel name on the row above its GRT and sign-off row (the reverse of the usual
+    layout). A named row with no GRT followed by a nameless row with GRT is one vessel: the named row is
+    its upper row (ship type and sign-on), and the name moves to the GRT row."""
+    out=[];i=0
+    while i<len(es):
+        r=es[i];nxt=es[i+1] if i+1<len(es) else None
+        # The GRT row may have no name, or only a fragment of the name ('M.V') that spills over from the row above.
+        continuation=nxt is not None and (not nxt.get('vesselName') or len(nxt['vesselName'].strip())<=4)
+        if nxt and r.get('vesselName') and not r.get('grt') and continuation and nxt.get('grt'):
+            out.append({**r,'vesselName':None});out.append({**nxt,'vesselName':r['vesselName']});i+=2
+        # A long name written on two lines: the upper line ('CMB VAN') sits on the row with ship type and sign-on
+        # but no GRT / kW / months; the lower line ('MV. MIEGHEM') is on the GRT row. Join them into one vessel.
+        elif (nxt and r.get('vesselName') and nxt.get('vesselName') and nxt.get('grt') and (r.get('startDate') or r.get('endDate'))
+              and not any(r.get(k) for k in ('grt','kw','totalMonths'))):
+            out.append({**r,'vesselName':None});out.append({**nxt,'vesselName':_join_name(r['vesselName'],nxt['vesselName'])});i+=2
+        else:
+            out.append(r);i+=1
+    return out
+
+VESSEL_PREFIX=re.compile(r'^\s*(M\s*\.?\s*V\s*[.,]?)\s*',re.I)
+
+KW_VALUE=re.compile(r'\d[\d,.]*\s*(k\s*\.?\s*w\s*\.?)?',re.I)
+
+def _is_kw(value):
+    # 'Type of ENG / K.W' shares a column: one line is the engine type ('2STROKE'), the other the power ('6400').
+    return bool(value) and bool(KW_VALUE.fullmatch(str(value).strip(' :;,.-')))
+
+def _merge_kw(current,other):
+    """The power value wins over engine-type text; otherwise keep what is already there."""
+    if not current:return other
+    if other and _is_kw(other) and not _is_kw(current):return other
+    return current
+
+def _attach_lower_rows(es):
+    """Some scans put the vessel name on the first line and the second line below it (company, route, sign-off,
+    officer, rating). A nameless row right after a named vessel that has no second line yet belongs to that vessel.
+    Any other nameless row is the upper row of the next vessel and is left for the upper-row logic."""
+    out=[];taken=set()  # a named row is taken once it has a second line below, or an upper row above it
+    for r in es:
+        prev=out[-1] if out else None
+        if r.get('vesselName') and prev is not None and not prev.get('vesselName'):taken.add(id(r))  # upper row above
+        # Not a second line: the reversed layout (name row without GRT, GRT row below) is left to _reorder_vessel_rows,
+        # and a vessel that already has both sign dates is complete, so the row belongs to the next vessel.
+        second_line=(prev is not None and not (r.get('grt') and not prev.get('grt'))
+                     and not (prev.get('startDate') and prev.get('endDate')))
+        if not r.get('vesselName') and second_line and prev.get('vesselName') and id(prev) not in taken:
+            taken.add(id(prev))
+            d=r.get('startDate') or r.get('endDate')  # the shared sign column: this row holds the sign-off
+            if d and not prev.get('endDate'):prev['endDate']=d
+            for key,val in r.items():
+                if key in ('vesselName','startDate','endDate') or not val:continue
+                if key=='kw':prev['kw']=_merge_kw(prev.get('kw'),val)
+                elif key in EXP_JOIN and prev.get(key) and not (key in EXP_DITTO and _is_ditto(val,key)):
+                    prev[key]=(' / ' if key=='companyName' else ' ').join([prev[key],val])
+                elif not prev.get(key):prev[key]=val
+            continue
+        out.append(r)
+    return out
+
+def _join_name(top,bottom):
+    """Two name lines of one vessel; a 'MV.' prefix on either line goes to the front ('MV. CMB VAN MIEGHEM')."""
+    m=VESSEL_PREFIX.match(bottom) or VESSEL_PREFIX.match(top)
+    prefix=m.group(1).strip() if m else ''
+    top,bottom=VESSEL_PREFIX.sub('',top).strip(),VESSEL_PREFIX.sub('',bottom).strip()
+    return ' '.join(x for x in (prefix,top,bottom) if x)
+
+def _split_sign_dates(e):
+    """A scan can put sign-on and sign-off in one cell ('21.1.2016 23.6.2016'). Split it into start and end."""
+    for key in ('startDate','endDate'):
+        found=list(DATE_TOKEN.finditer(e.get(key) or ''))
+        if len(found)==2:
+            e['startDate'],e['endDate']=[_sign_date(f.group(0)) for f in found]
+            return
 
 def normalize(parsed):
     data={field:None for field in FIELDS};data['qualifications']=[];data['experience']=[]
@@ -264,13 +393,16 @@ def normalize(parsed):
               'traningDate':date(q.get('traningDate')),'expireDate':date(q.get('expireDate')),
               'licenseNumber':license_number(q.get('licenseNumber')), 'remarks':None,
               'certificateAttachOthers':[],'fileUrl':None})
-        es=_table_records(table,EXP,3,best_header=True)
+        es=[e for e in _table_records(table,EXP,3,best_header=True) if not _is_header_row(e)]
+        for e in es:
+            _split_ship_grt(e)
+            _split_sign_dates(e)
+        es=_attach_lower_rows(es)
+        es=_reorder_vessel_rows(es)
         # Stacked cells: a nameless row above a vessel holds its ship type and sign-on date (the header shares
         # 'Kind of SHIP / G.R.T' and 'SIGN-ON / SIGN-OFF' columns); the vessel row holds GRT and sign-off.
         upper=None
         for e in es:
-            if _is_header_row(e):continue
-            _split_ship_grt(e)
             if not e.get('vesselName'):
                 upper=e;continue
             if upper:
@@ -278,19 +410,24 @@ def normalize(parsed):
                     e['endDate']=e.get('endDate') or e.get('startDate')
                     e['startDate']=upper.get('startDate') or upper.get('endDate')
                 for key in EXP_JOIN:  # handwriting spanning both lines, e.g. 'complete' / 'contract'
-                    parts=[v for v in (upper.get(key),e.get(key)) if v and not _is_ditto(v,key in SHORT_DITTO)]
+                    parts=[v for v in (upper.get(key),e.get(key)) if v and not (key in EXP_DITTO and _is_ditto(v,key))]
                     if parts:e[key]=(' / ' if key=='companyName' else ' ').join(parts)  # 'OWNER / MYANMAR AGENT'
                     elif upper.get(key) and not e.get(key):e[key]=upper[key]
-                for key in ('rankPosition','shipType','kw','grt','totalMonths','vesselRoute','area'):
+                for key in ('rankPosition','shipType','grt','totalMonths','vesselRoute','area'):
                     if not e.get(key) and upper.get(key):e[key]=upper[key]
+                e['kw']=_merge_kw(e.get('kw'),upper.get('kw'))
             upper=None
-            prev=data['experience'][-1] if data['experience'] else {}
-            for key in EXP_DITTO:
-                if e.get(key) and _is_ditto(e[key],key in SHORT_DITTO):e[key]=prev.get(key)
+            for key in EXP_DITTO:  # a ditto takes the last real value above, skipping vessels that left the column empty
+                if e.get(key) and _is_ditto(e[key],key):e[key]=next((r[key] for r in reversed(data['experience']) if r.get(key)),None)
+            if e.get('remarks'):e['remarks']=_clean_remark_code(e['remarks'])
             e['rankPosition']=rank(e.get('rankPosition'))
-            for key in ('startDate','endDate'):e[key]=date(e.get(key))
+            for key in e:  # every experience column except the ditto columns (rank, company) drops non-Latin junk
+                if key not in EXP_TEXT_CLEAN_SKIP:e[key]=_latin_only(e[key])
+            for key in ('startDate','endDate'):
+                e[key]=_sign_date(e.get(key))  # '31. 8. 2019' and '27,07,2026' parse; invalid dates stay raw
             # Do not guess duration from OCR if unreadable.
-            e['totalMonths']=number(e.get('totalMonths')) if e.get('totalMonths') else None
+            # Kept as the raw text ('9M', '10M 23D'): stripping to digits merged '10M 23D' into 1023.
+            e['totalMonths']=re.sub(r'\s+',' ',e['totalMonths']).strip() if e.get('totalMonths') else None
             data['experience'].append({**{'companyName':None,'vesselName':None,'rankPosition':None,'startDate':None,'endDate':None,'area':None,
                 'shipType':None,'kw':None,'grt':None,'remarks':None,'totalMonths':None,'officer':None,'rating':None,'vesselRoute':None},**e})
     data['passportNo'] = next(
