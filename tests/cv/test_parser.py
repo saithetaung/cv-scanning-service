@@ -535,16 +535,34 @@ def test_ditto_is_only_applied_to_rank_and_company():
 
 
 def test_name_first_vessel_second_line_below_belongs_to_that_vessel():
-    # Name row first, then its second line (company, route, sign-off). The second line must not move to the next vessel.
+    # Name row first, then its second line (company, sign-off), then the next vessel's upper row (sign-on) and name row.
+    # The second line must not move to the next vessel.
     parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
         ['NAME OF VESSEL','RANK','G.R.T','SIGN ON','OWNER'],
-        ['MV ONE','A/B','35906','01/01/2024','G - with us co.'],
-        ['','','','15/05/2024',''],
-        ['MV TWO','A/B','18061','20/05/2024','OTHER CO.']]}]}
+        ['MV ONE','A/B','35906','01/01/2024',''],
+        ['','','','15/05/2024','G - with us co.'],
+        ['','','','20/05/2024',''],
+        ['MV TWO','A/B','18061','30/09/2024','OTHER CO.']]}]}
     out=normalize(parsed)['experience']
     assert [e['vesselName'] for e in out]==['MV ONE','MV TWO']
     assert out[0]['companyName']=='G - with us co.' and out[0]['endDate']=='2024-05-15'
     assert out[1]['companyName']=='OTHER CO.'
+    assert out[1]['startDate']=='2024-05-20' and out[1]['endDate']=='2024-09-30'
+
+
+def test_upper_row_after_two_line_name_vessel_goes_to_next_vessel():
+    # Vessel 1's name is on two lines, so the row above its vessel row has a name. The nameless row after it is
+    # vessel 2's upper row (ship type, sign-on), not vessel 1's second line.
+    parsed={'forms':[], 'lines':[], 'tables':[{'rows':[
+        ['NAME OF VESSEL','RANK','Kind of SHIP','G.R.T','SIGN ON'],
+        ['CMB VAN','A/B','BULK','','01/01/2024'],
+        ['MV. MIEGHEM','','','50617','15/05/2024'],
+        ['','A/B','TANKER','','01/06/2024'],
+        ['MV TWO','','','22861','30/09/2024']]}]}
+    out=normalize(parsed)['experience']
+    assert [e['vesselName'] for e in out]==['MV. CMB VAN MIEGHEM','MV TWO']
+    assert out[0]['startDate']=='2024-01-01' and out[0]['endDate']=='2024-05-15'
+    assert out[1]['shipType']=='TANKER' and out[1]['startDate']=='2024-06-01' and out[1]['endDate']=='2024-09-30'
 
 
 def test_group_label_vessel_does_not_claim_route_column():

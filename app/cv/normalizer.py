@@ -337,8 +337,13 @@ def _attach_lower_rows(es):
     officer, rating). A nameless row right after a named vessel that has no second line yet belongs to that vessel.
     Any other nameless row is the upper row of the next vessel and is left for the upper-row logic."""
     out=[];taken=set()  # a named row is taken once it has a second line below, or an upper row above it
-    for r in es:
+    for i,r in enumerate(es):
         prev=out[-1] if out else None
+        nxt=es[i+1] if i+1<len(es) else None
+        # A nameless row followed by a named vessel is that vessel's upper row (usual layout), even when the vessel
+        # above has no upper row of its own (its name was on two lines, so the row above it had a name).
+        if not r.get('vesselName') and nxt is not None and nxt.get('vesselName'):
+            out.append(r);continue
         if r.get('vesselName') and prev is not None and not prev.get('vesselName'):taken.add(id(r))  # upper row above
         # Not a second line: the reversed layout (name row without GRT, GRT row below) is left to _reorder_vessel_rows,
         # and a vessel that already has both sign dates is complete, so the row belongs to the next vessel.
