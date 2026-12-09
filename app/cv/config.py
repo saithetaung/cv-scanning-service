@@ -2,6 +2,9 @@
 from dataclasses import dataclass
 from pathlib import Path
 import os
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).resolve().parents[2] / '.env', override=False)
 
 @dataclass
 class Settings:
@@ -14,6 +17,7 @@ class Settings:
     textract_tps: float = float(os.getenv('CV_TEXTRACT_TPS', '1'))
     retention_hours: int = int(os.getenv('CV_RETENTION_HOURS', '72'))
     allowed_origins: tuple[str,...] = tuple(s.strip() for s in os.getenv('CV_ALLOWED_ORIGINS','http://localhost:5173').split(',') if s.strip())
+    allowed_origin_regex: str | None = os.getenv('CV_ALLOWED_ORIGIN_REGEX') or None
 
     @property
     def db_path(self): return self.data_dir / 'cv_queue.sqlite3'

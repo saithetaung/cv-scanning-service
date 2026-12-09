@@ -32,11 +32,13 @@ The CV service uses local storage and AWS Textract.
 
    `boto3` automatically uses the AWS SDK credential provider chain; `botocore[crt]` is included in `requirements-cv.txt` for AWS login support. If you use a named profile, set `AWS_PROFILE` in both terminal sessions. The AWS login credentials must be available to **both** the API process and the CV worker. For deployment use a workload IAM role rather than an interactive login.
 
-   Configure only application settings (not AWS access keys):
+   The CV API and worker load application settings from `.env` in the
+   repository root. Shell environment variables take precedence. For local
+   development, use:
 
-   ```powershell
-   $env:CV_DATA_DIR="C:\\crew-cv-data"
-   $env:CV_ALLOWED_ORIGINS="http://localhost:5173"
+   ```dotenv
+   CV_DATA_DIR=./cv_data/dev
+   CV_ALLOWED_ORIGINS=http://localhost:5173
    ```
 
    Seoul (`ap-northeast-2`) is the built-in default region; optionally override with `CV_AWS_REGION`.
