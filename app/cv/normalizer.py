@@ -2,7 +2,7 @@
 import re
 from datetime import datetime
 from .parser import parse_pages
-from .ranks import rank
+from .ranks import RANK_VALUES, rank
 
 PERSONAL={
 'companyCode':['company code'], 'phoneNumber':['contact tel','telephone','mobile','phone'],
@@ -57,11 +57,22 @@ def number(value):
     try:return float(text) if text else str(value)
     except ValueError:return str(value)
 
+def child_count_text(value):
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not any(char.isalnum() for char in text):
+        return None
+    return re.sub(r'^(\d+)\.0+$', r'\1', text)
+
+
 def license_number(value):
     """Collapse repeated OCR tokens or whole sequences within one license number."""
     if not value:return None
     # An OCR copy of the prefix can appear beside the complete identifier.
     text = re.sub(r'^([a-z]+\.)\s+(?:\1\s+)*(?=\1\s*\d)', '', str(value).strip(), flags=re.IGNORECASE)
+    # Textract can read the handwritten D in the DKP prefix as 1, ! or (.
+    text = re.sub(r'^[1!(]\s*KP(?=\s*\d)', 'DKP', text, flags=re.IGNORECASE)
     tokens=text.split()
     # Handle interleaved OCR copies such as DKPO DKPO 59123 59123.
     tokens=[token for ix,token in enumerate(tokens)
@@ -149,6 +160,9 @@ def _qualification_records(table):
         if not record['qualificationName']:
             previous = {}
             continue
+        if re.fullmatch(r"'?\d{4}[.]?", record['expireDate'] or ''):
+            # Ink carried over from another row can look like a standalone year.
+            record['expireDate'] = None
         explicit_marks = set()
         possible_marks = set()
         for field in fields:
@@ -181,8 +195,9 @@ def _kv_pairs(parsed):
             if v.strip():pairs.append((clean(k),v.strip()))
     return pairs
 
-def _adjacent_line_values(lines, field):
-    labels = {clean(alias) for alias in PERSONAL[field]}
+def _adjacent_line_values(lines, field, value_blocks=None):
+    labels = {clean(alias) for alias in PERSONAL.get(field, (field,))}
+    value_blocks = lines if value_blocks is None else value_blocks
     for label in lines:
         if clean(label['text']) not in labels or not label.get('box'):
             continue
@@ -190,7 +205,7 @@ def _adjacent_line_values(lines, field):
         right = box['Left'] + box['Width']
         bottom = box['Top'] + box['Height']
         candidates = []
-        for line in lines:
+        for line in value_blocks:
             value_box = line.get('box')
             if line['page'] != label['page'] or not value_box:
                 continue
@@ -213,6 +228,45 @@ def _relationship_from_lines(lines):
         if normalized in {'wife', 'husband', 'spouse', 'mother', 'father', 'sister', 'brother', 'son', 'daughter'}:
             return value
     return None
+
+
+_YEAR_LABEL = re.compile(r'(?:(?<!\w)(?i:academic\s+year|year)|(?<=[A-Za-z])YEAR|/EAR)\s*:\s*(.*)$')
+
+
+def _academic_year_from_ocr(parsed, value):
+    for line in parsed['lines']:
+        text = line['text']
+        match = _YEAR_LABEL.search(text)
+        if not match and clean(text) not in {'academic year', 'year'}:
+            continue
+        parts = [match.group(1).strip()] if match and match.group(1).strip() else []
+        box = line.get('box')
+        if box:
+            right = box['Left'] + box['Width']
+            bottom = box['Top'] + box['Height']
+            continuations = []
+            for candidate in parsed['lines']:
+                other = candidate.get('box')
+                if candidate['page'] != line['page'] or not other or other['Left'] < right:
+                    continue
+                overlap = min(bottom, other['Top'] + other['Height']) - max(box['Top'], other['Top'])
+                if overlap >= min(box['Height'], other['Height']) / 2:
+                    continuation = candidate['text'].strip().lstrip(':').strip()
+                    if continuation:
+                        continuations.append((other['Left'], other['Left'] + other['Width'], continuation))
+            for left, end, continuation in sorted(continuations):
+                if left >= right:
+                    parts.append(continuation)
+                    right = end
+        combined = ' '.join(parts)
+        if combined and (value is None or combined.startswith(f'{value} ')):
+            return combined
+    if value is None:
+        for form in parsed['forms']:
+            match = _YEAR_LABEL.search(form['value'])
+            if match and match.group(1).strip():
+                return match.group(1).strip()
+    return value
 
 
 HEADER_LABELS={clean(a) for aliases in EXP.values() for a in aliases}|{'route','service','sign off','sign on','type of ship','type of engine'}
@@ -366,6 +420,45 @@ def _split_sign_dates(e):
             e['startDate'],e['endDate']=[_sign_date(f.group(0)) for f in found]
             return
 
+def _personal_rank(value):
+    if value and re.fullmatch(r'c\s*/\s*p\.?', value, re.IGNORECASE):
+        value = 'C/O'
+    recognized = rank(value)
+    return recognized if recognized in RANK_VALUES else None
+
+
+def _recover_rank_prefix(data, rank_text):
+    for boundary in reversed(list(re.finditer(r'\s+', rank_text or ''))):
+        recognized = _personal_rank(rank_text[:boundary.start()].rstrip('.,;:'))
+        if not recognized:
+            continue
+        place = rank_text[boundary.end():].strip(' :.,;-')
+        if not re.fullmatch(r"[^\W\d_]+(?:[ .'-]+[^\W\d_]+)*", place) or _personal_rank(place):
+            continue
+        data['rank'] = recognized
+        birthplace = data['placeOfBirth']
+        if not birthplace or re.fullmatch(r'\d{1,4}(?:[\s.,/-]+\d{1,4}){2}', birthplace):
+            data['placeOfBirth'] = place
+        return
+
+
+def _recover_birthplace_rank(data):
+    birthplace = data['placeOfBirth']
+    if not birthplace:
+        return
+    # Check the longest trailing text first so full rank names win over codes.
+    for boundary in re.finditer(r'\s+|(?<=[.,:;])(?=\w)', birthplace):
+        place = birthplace[:boundary.start()].strip(' :.,;-')
+        if not place:
+            continue
+        recovered = _personal_rank(birthplace[boundary.end():])
+        if recovered in RANK_VALUES:
+            if data['rank'] in (None, recovered):
+                data['rank'] = recovered
+                data['placeOfBirth'] = place
+            return
+
+
 def normalize(parsed):
     data={field:None for field in FIELDS};data['qualifications']=[];data['experience']=[]
     pairs=_kv_pairs(parsed)
@@ -377,14 +470,29 @@ def normalize(parsed):
         data['relation'] = _relationship_from_lines(parsed['lines'])
     if data['religion'] is None:
         data['religion'] = next(_adjacent_line_values(parsed['lines'], 'religion'), None)
+    if data['academicYear'] is None:
+        data['academicYear'] = next((value for key, value in pairs if key == 'year'), None)
+    data['academicYear'] = _academic_year_from_ocr(parsed, data['academicYear'])
+    if data['academicYear']:
+        data['academicYear'] = re.sub(
+            r'^([12]\d{3})\s*-\s*0\s*([12]\d{3})$', r'\1 → \2', data['academicYear'],
+        )
+    if data['nameOfSchool'] and data['academicYear']:
+        data['nameOfSchool'] = re.sub(r'/EAR(?:\s*:.*)?$', '', data['nameOfSchool']).rstrip()
     if data['familyName'] is None and clean(data['relation']) in {'wife', 'spouse'}:
         data['familyName'] = next((value for key, value in pairs if key == 'name'), None)
     for table in parsed['tables']:
-        for q in _qualification_records(table):
+        qualifications = list(_qualification_records(table))
+        licenses = [license_number(q.get('licenseNumber')) for q in qualifications]
+        compact_licenses = {re.sub(r'\s+', '', value).upper() for value in licenses if value}
+        for q, license_value in zip(qualifications, licenses):
+            if license_value and re.fullmatch(r'KP\s*\d+', license_value, re.IGNORECASE):
+                if 'D' + re.sub(r'\s+', '', license_value).upper() in compact_licenses:
+                    license_value = 'DKP' + license_value[2:]
             data['qualifications'].append({'certificateNameId':None,'category':None,
               'qualificationName':q['qualificationName'],'expiration':None,
               'traningDate':date(q.get('traningDate')),'expireDate':date(q.get('expireDate')),
-              'licenseNumber':license_number(q.get('licenseNumber')), 'remarks':None,
+              'licenseNumber':license_value, 'remarks':None,
               'certificateAttachOthers':[],'fileUrl':None})
         es=[e for e in _table_records(table,EXP,3,best_header=True) if not _is_header_row(e)]
         for e in es:
@@ -428,15 +536,27 @@ def normalize(parsed):
          if clean(q['qualificationName']) == 'passport' and q['licenseNumber']),
         None,
     )
-    data['rank']=rank(data['rank'])
+    rank_text = data['rank']
+    data['rank'] = _personal_rank(rank_text)
+    if data['rank'] is None:
+        _recover_rank_prefix(data, rank_text)
+    _recover_birthplace_rank(data)
+    if data['rank'] is None:
+        rank_blocks = [
+            block for block in [*parsed['lines'], *parsed.get('words', [])]
+            if _personal_rank(block['text'].lstrip(' :-–—').strip()) in RANK_VALUES
+        ]
+        nearby_rank = next(_adjacent_line_values(parsed['lines'], 'rank', rank_blocks), None)
+        data['rank'] = _personal_rank(nearby_rank)
     for k in ('dob',):data[k]=date(data[k])
     # A neighboring unit label can be mistaken for the value of a blank waist.
     # Require one numeric measurement; return it as a string without the unit.
     if data['waist'] is not None:
         waist_match=re.fullmatch(r'\s*(\d+(?:\.\d+)?)\s*(?:inches|inch|in|["\u2033])?\s*', str(data['waist']), re.IGNORECASE)
         data['waist']=waist_match.group(1) if waist_match else None
-    for k in ('height','weight','bmi','bp','noOfChild'):
+    for k in ('height','weight','bmi','bp'):
         if data[k] is not None:data[k]=number(data[k])
+    data['noOfChild'] = child_count_text(number(data['noOfChild']))
     if data['status']:
         m=clean(data['status'])
         if m in ('married','m'):data['status']='MARRIED'

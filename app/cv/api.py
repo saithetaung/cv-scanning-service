@@ -15,6 +15,7 @@ from .config import settings
 from . import jobs
 from .storage import store_pdf,load_json
 from .pdf_processor import page_count
+from .normalizer import child_count_text
 
 @asynccontextmanager
 async def lifespan(_app):
@@ -107,6 +108,7 @@ def result(result_id:str):
         payload = load_json(record['batch_id'],record['document_id'])
     except FileNotFoundError:raise CVHTTPError(503,'RESULT_UNAVAILABLE','Result file temporarily unavailable')
     payload['extractedData'].setdefault('religion', None)
+    payload['extractedData']['noOfChild'] = child_count_text(payload['extractedData'].get('noOfChild'))
     return payload
 
 @app.post('/api/v1/cv/batches/{batch_id}/documents/{document_id}/retry')

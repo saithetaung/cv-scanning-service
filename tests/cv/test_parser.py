@@ -1,6 +1,7 @@
 import pytest
 
 from app.cv.normalizer import rank,normalize,_is_ditto
+from app.cv.ranks import RANK_VALUES
 from app.cv.parser import parse_pages
 
 def test_rank_mapping():
@@ -14,6 +15,123 @@ def test_forms_extraction():
     assert result['crewName']=='Aung Aung'
     assert result['vesselId'] is None
     assert result['qualifications']==[]
+
+@pytest.mark.parametrize('rank_value, birthplace', [
+    ('', ': YANGON. c/p'),
+    ('', 'YANGON c/o'),
+    ('C/O', 'YANGON. c/p'),
+    ('C/P', 'YANGON'),
+])
+def test_recovers_chief_officer_from_birthplace_spillover(rank_value, birthplace):
+    parsed = {'forms': [
+        {'key': 'Rank', 'value': rank_value},
+        {'key': 'Place of Birth', 'value': birthplace},
+    ], 'lines': [], 'tables': []}
+    result = normalize(parsed)
+    assert result['rank'] == 'Chief Officer (CO)'
+    assert result['placeOfBirth'] == 'YANGON'
+
+
+@pytest.mark.parametrize('rank_label', RANK_VALUES)
+def test_birthplace_spillover_recovers_each_supported_rank(rank_label):
+    parsed = {'forms': [{'key': 'Place of Birth', 'value': f'New Yangon. {rank_label}'}],
+              'lines': [], 'tables': []}
+    result = normalize(parsed)
+    assert result['rank'] == rank_label
+    assert result['placeOfBirth'] == 'New Yangon'
+
+
+@pytest.mark.parametrize(('rank_value', 'birthplace', 'expected_rank', 'expected_place'), [
+    ('', 'YANGON.A/B', 'Able Seaman (AB)', 'YANGON'),
+    ('', 'YANGON WPR', 'Wiper (WPR)', 'YANGON'),
+    ('', 'Port Said', None, 'Port Said'),
+    ('Master', 'YANGON A/B', 'Master', 'YANGON A/B'),
+])
+def test_birthplace_spillover_with_codes_and_conflicting_ranks(rank_value, birthplace, expected_rank, expected_place):
+    parsed = {'forms': [
+        {'key': 'Rank', 'value': rank_value},
+        {'key': 'Place of Birth', 'value': birthplace},
+    ], 'lines': [], 'tables': []}
+    result = normalize(parsed)
+    assert (result['rank'], result['placeOfBirth']) == (expected_rank, expected_place)
+
+
+@pytest.mark.parametrize(('word', 'expected'), [
+    ('c/p', 'Chief Officer (CO)'), ('A/B', 'Able Seaman (AB)'), ('WPR', 'Wiper (WPR)'),
+])
+def test_rank_uses_word_geometry_when_ocr_merges_rank_and_birthplace(word, expected):
+    blocks = [
+        {'BlockType': 'LINE', 'Text': 'RANK',
+         'Geometry': {'BoundingBox': {'Left': .497, 'Top': .135, 'Width': .042, 'Height': .010}}},
+        {'BlockType': 'LINE', 'Text': f': YANGON. {word}',
+         'Geometry': {'BoundingBox': {'Left': .570, 'Top': .134, 'Width': .131, 'Height': .042}}},
+        {'BlockType': 'WORD', 'Text': word,
+         'Geometry': {'BoundingBox': {'Left': .616, 'Top': .134, 'Width': .034, 'Height': .020}}},
+    ]
+    parsed = parse_pages([(1, {'Blocks': blocks})])
+    parsed['forms'] = [{'key': 'Rank', 'value': ''}, {'key': 'Place of Birth', 'value': 'YANGON'}]
+    result = normalize(parsed)
+    assert (result['rank'], result['placeOfBirth']) == (expected, 'YANGON')
+
+    parsed['words'][0]['page'] = 2
+    assert normalize(parsed)['rank'] is None
+
+
+@pytest.mark.parametrize(('raw', 'expected'), [('*', None), (' .❋ - ', None), ('0', '0'), ('2.0', '2')])
+def test_child_count_ignores_punctuation_only_marks(raw, expected):
+    parsed = {'forms': [{'key': 'No of children', 'value': raw}], 'lines': [], 'tables': []}
+    assert normalize(parsed)['noOfChild'] == expected
+
+
+def test_academic_year_preserves_raw_form_and_adjacent_ocr_values():
+    blocks = [
+        {'BlockType': 'LINE', 'Text': 'YEAR',
+         'Geometry': {'BoundingBox': {'Left': .10, 'Top': .30, 'Width': .05, 'Height': .02}}},
+        {'BlockType': 'LINE', 'Text': ': 3rd Yr',
+         'Geometry': {'BoundingBox': {'Left': .18, 'Top': .30, 'Width': .08, 'Height': .02}}},
+    ]
+    parsed = parse_pages([(1, {'Blocks': blocks})])
+    assert normalize(parsed)['academicYear'] == '3rd Yr'
+    parsed['forms'] = [{'key': 'YEAR :', 'value': 'u'}]
+    assert normalize(parsed)['academicYear'] == 'u'
+    parsed['forms'].append({'key': 'Academic Year', 'value': '2020 / 21'})
+    assert normalize(parsed)['academicYear'] == '2020 / 21'
+    assert normalize(parse_pages([(1, {'Blocks': blocks[:1]})]))['academicYear'] is None
+
+
+def test_academic_year_reads_merged_label_and_text_past_form_border():
+    blocks = [
+        {'BlockType': 'LINE', 'Text': ': Maritime CollegeYEAR : 2000',
+         'Geometry': {'BoundingBox': {'Left': .25, 'Top': .30, 'Width': .60, 'Height': .02}}},
+        {'BlockType': 'LINE', 'Text': '→ 2023',
+         'Geometry': {'BoundingBox': {'Left': .90, 'Top': .301, 'Width': .08, 'Height': .02}}},
+        {'BlockType': 'LINE', 'Text': 'Other row',
+         'Geometry': {'BoundingBox': {'Left': .90, 'Top': .33, 'Width': .08, 'Height': .02}}},
+    ]
+    parsed = parse_pages([(1, {'Blocks': blocks})])
+    assert normalize(parsed)['academicYear'] == '2000 → 2023'
+    parsed['forms'] = [{'key': 'YEAR', 'value': '2000'}]
+    assert normalize(parsed)['academicYear'] == '2000 → 2023'
+    parsed['forms'] = [{'key': 'University', 'value': 'Maritime CollegeYEAR : 2000 → 2023'}]
+    parsed['lines'] = []
+    assert normalize(parsed)['academicYear'] == '2000 → 2023'
+
+
+def test_academic_year_recovers_ocr_label_joined_to_school_name():
+    parsed = {
+        'forms': [
+            {'key': 'NAME OF SCHOOL :', 'value': 'Maritime Collage/EAR'},
+            {'key': 'COURSE :', 'value': 'Marine Engine (CD-46)'},
+        ],
+        'lines': [{'text': 'NAME OF SCHOOL : Maritime Collage/EAR : 2000-02023'}],
+        'tables': [],
+    }
+    result = normalize(parsed)
+    assert result['nameOfSchool'] == 'Maritime Collage'
+    assert result['nameOfUniversity'] is None
+    assert result['course'] == 'Marine Engine (CD-46)'
+    assert result['academicYear'] == '2000 → 2023'
+
 
 def test_religion_from_form_or_adjacent_line():
     blocks = [
@@ -124,6 +242,44 @@ def test_passport_and_license_remove_duplicate_ocr_prefix(raw, expected):
     result = normalize(parsed)
     assert result['qualifications'][0]['licenseNumber'] == expected
     assert result['passportNo'] == expected
+
+
+def test_qualification_ignores_isolated_expiry_year_spillover():
+    parsed = {'forms': [], 'lines': [], 'tables': [{'rows': [
+        ['NAME OF DOCUMENT', 'NO.', 'DATE OF ISSUE', 'DATE OF EXPIRY'],
+        ['DSD', 'DKP123', '5 May 2025', '19 Aug 2029'],
+        ['CMC', '', '', '2029'],
+        ['OTHER', '', '', '19 Aug 2029'],
+        ['PSCRB', 'PSC123', '8 Apr 2025', '2029'],
+        ['CERT', 'CERT123', '8 Apr 2025', ''],
+    ]}]}
+    records = normalize(parsed)['qualifications']
+    assert [row['expireDate'] for row in records] == ['19 Aug 2029', None, '19 Aug 2029', None, None]
+    assert records[-1]['licenseNumber'] == 'CERT123'
+    assert records[-1]['traningDate'] == '8 Apr 2025'
+
+
+def test_qualification_corrects_dkp_prefix_ocr():
+    parsed = {'forms': [], 'lines': [], 'tables': [{'rows': [
+        ['NAME OF DOCUMENT', 'NO.', 'DATE OF ISSUE'],
+        ['II/4', '1 KP 123456', '16.Jan-2026'],
+        ['DSD', '1KQ123456', '16.Jan-2026'],
+    ]}]}
+    assert [q['licenseNumber'] for q in normalize(parsed)['qualifications']] == ['DKP 123456', '1KQ123456']
+
+
+def test_qualification_repairs_observed_dkp_prefix_variants():
+    parsed = {'forms': [{'key': 'Rank', 'value': '05'}], 'lines': [], 'tables': [{'rows': [
+        ['NAME OF DOCUMENT', 'NO.', 'DATE OF ISSUE'],
+        ['DSD', 'KP122567', '25.Jun-2026'],
+        ['BST', 'DKP122567', '25.Jun-2026'],
+        ['SSA', '! KP122567', '25.Jun-2026'],
+        ['PSC & RB', '( KP122567', '25.Jun-2026'],
+        ['OTHER', 'KP99999', '25.Jun-2026'],
+    ]}]}
+    result = normalize(parsed)
+    assert result['rank'] == 'Ordinary Seaman (OS)'
+    assert [q['licenseNumber'] for q in result['qualifications']] == ['DKP122567'] * 4 + ['KP99999']
 
 
 def test_qualification_ditto_marks_inherit_by_column():

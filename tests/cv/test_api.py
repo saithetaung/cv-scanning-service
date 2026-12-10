@@ -3,7 +3,7 @@ import fitz
 
 
 def test_single_upload_and_result_without_auth(tmp_path, monkeypatch):
-    from app.cv import jobs, service, worker
+    from app.cv import jobs, service, storage, worker
     from app.cv.api import app
     from app.cv.config import settings
 
@@ -12,6 +12,8 @@ def test_single_upload_and_result_without_auth(tmp_path, monkeypatch):
         'Blocks': [
             {'BlockType': 'LINE', 'Text': 'Full name: Test Seafarer'},
             {'BlockType': 'LINE', 'Text': 'Religion: Buddhist'},
+            {'BlockType': 'LINE', 'Text': 'No of children: 2.0'},
+            {'BlockType': 'LINE', 'Text': 'YEAR: 2018–19 (Final)'},
         ]
     })
     with fitz.open() as doc:
@@ -42,6 +44,16 @@ def test_single_upload_and_result_without_auth(tmp_path, monkeypatch):
         assert result.status_code == 200
         assert result.json()['extractedData']['crewName'] == 'Test Seafarer'
         assert result.json()['extractedData']['religion'] == 'Buddhist'
+        assert result.json()['extractedData']['academicYear'] == '2018–19 (Final)'
+        document_id = status['documents'][0]['document_id']
+        saved = storage.load_json(batch_id, document_id)
+        assert saved['extractedData']['noOfChild'] == '2'
+        saved['extractedData']['noOfChild'] = 2.0
+        storage.save_json(batch_id, document_id, saved)
+        assert client.get(f'/api/v1/cv/results/{result_id}').json()['extractedData']['noOfChild'] == '2'
+        saved['extractedData']['noOfChild'] = '*'
+        storage.save_json(batch_id, document_id, saved)
+        assert client.get(f'/api/v1/cv/results/{result_id}').json()['extractedData']['noOfChild'] is None
 
 
 def test_batch_history_and_document_error_codes(tmp_path, monkeypatch):

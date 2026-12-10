@@ -39,6 +39,7 @@ def test_backend_labels_round_trip(label):
     ('BSN', 'Boatswain (BSN)'), ('BOSUN', 'Boatswain (BSN)'),
     ('AB', 'Able Seaman (AB)'), ('A/B', 'Able Seaman (AB)'),
     ('ABLE SEAFARER', 'Able Seaman (AB)'), ('O/S', 'Ordinary Seaman (OS)'),
+    ('O 5', 'Ordinary Seaman (OS)'), ('O/5', 'Ordinary Seaman (OS)'), ('05', 'Ordinary Seaman (OS)'),
     ('1/OLR', 'No.1 Oiler (1OLR)'), ('No. 1 Oiler', 'No.1 Oiler (1OLR)'),
     ('OLR', 'Oiler (OLR)'), ('DLR', 'Oiler (OLR)'), ('FTR', 'Fitter (FTR)'),
     ('D/C', 'Deck Cadet (DC)'), ('E/C', 'Engine Cadet (EC)'),
@@ -107,7 +108,7 @@ def test_readable_unknown_ranks_pass_through(raw):
     assert rank(raw) == raw
 
 
-def test_new_rank_passes_through_personal_and_experience_fields():
+def test_unknown_rank_is_null_in_personal_field_and_preserved_in_experience():
     result=normalize({
         'forms':[{'key':'Rank','value':'Bar Waiter'}], 'lines':[],
         'tables':[{'rows':[
@@ -116,8 +117,23 @@ def test_new_rank_passes_through_personal_and_experience_fields():
             ['MV TWO','A1B','200'],
         ]}],
     })
-    assert result['rank']=='Bar Waiter'
+    assert result['rank'] is None
     assert [e['rankPosition'] for e in result['experience']]==['Bar Waiter','Able Seaman (AB)']
+
+
+@pytest.mark.parametrize(('raw_rank', 'raw_birthplace', 'expected_rank', 'expected_birthplace'), [
+    ('3E Thannatbin', '1986,10,15', 'Third Engineer (3E)', 'Thannatbin'),
+    ('Second Engineer New Yangon', None, 'Second Engineer (2E)', 'New Yangon'),
+    ('3E Thannatbin', 'Yangon', 'Third Engineer (3E)', 'Yangon'),
+    ('AB / OS', 'Yangon', None, 'Yangon'),
+    ('Thannatbin', None, None, None),
+])
+def test_personal_rank_uses_known_rank_prefix_without_birthplace_text(raw_rank, raw_birthplace, expected_rank, expected_birthplace):
+    forms = [{'key': 'Rank', 'value': raw_rank}]
+    if raw_birthplace:
+        forms.append({'key': 'Place of birth', 'value': raw_birthplace})
+    result = normalize({'forms': forms, 'lines': [], 'tables': []})
+    assert (result['rank'], result['placeOfBirth']) == (expected_rank, expected_birthplace)
 
 
 def test_personal_and_experience_use_backend_ranks_and_safe_dittos():

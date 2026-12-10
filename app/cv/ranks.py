@@ -5,7 +5,7 @@ import re
 # Labels must match the backend exactly, including its spelling of "Laundary".
 _RANKS = (
     ('Master', ('captain', 'capt', 'ship master')),
-    ('Chief Officer (CO)', ('chief mate', 'first officer', '1st officer', '1O', 'C/O' '1/O', 'cheif officer')),
+    ('Chief Officer (CO)', ('chief mate', 'first officer', '1st officer', '1O', 'C/O', '1/O', 'cheif officer')),
     ('Second Officer (2O)', ('second mate', '2nd officer', '2nd mate')),
     ('Third Officer (3O)', ('third mate', '3rd officer', '3rd mate')),
     ('Chief Engineer (CE)', ('chief eng', 'C/E', 'cheif engineer')),
@@ -15,7 +15,7 @@ _RANKS = (
     ('Electrical Engineer', ('electrical eng', 'electric engineer', 'electrical officer', 'electro technical officer', 'ETO', 'E/E')),
     ('Boatswain (BSN)', ('bosun', 'bos n', "bos'n", 'boatswan')),
     ('Able Seaman (AB)', ('able seafarer', 'able bodied seaman', 'able bodied seafarer')),
-    ('Ordinary Seaman (OS)', ('ordinary seafarer',)),
+    ('Ordinary Seaman (OS)', ('ordinary seafarer', 'O 5', '05')),
     ('No.1 Oiler (1OLR)', ('no 1 oiler', 'number one oiler', 'no one oiler', 'first oiler', '1st oiler', '1 oiler')),
     ('Oiler (OLR)', ('DLR',)),  # Observed OCR transcription of OLR.
     ('Fitter (FTR)', ()),
