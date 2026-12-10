@@ -5,16 +5,20 @@ from app.cv.ranks import RANK_VALUES, rank
 
 
 EXPECTED_RANKS = (
-    'Master', 'Chief Officer (CO)', 'Second Officer (2O)', 'Third Officer (3O)',
-    'Chief Engineer (CE)', 'First Engineer (1E)', 'Second Engineer (2E)',
-    'Third Engineer (3E)', 'Electrical Engineer', 'Boatswain (BSN)',
-    'Able Seaman (AB)', 'Ordinary Seaman (OS)', 'No.1 Oiler (1OLR)',
-    'Oiler (OLR)', 'Fitter (FTR)', 'Deck Cadet (DC)', 'Engine Cadet (EC)',
-    'Radio Officer (RO)', 'Wiper (WPR)', 'Electrical Rating', 'Motor Man',
-    'Chief Cook (CCK)', 'Cook (CK)', 'Mess Boy', 'Apprentice Officer',
-    'Apprentice Engineer', 'Secretary', 'Senior Office Manager', 'Office Manager',
-    'Steward / Stewardess', 'Hotel Director', 'Team Manager', 'Carpenter',
-    'Laundary', 'Photographer',
+    'MASTER', 'CHIEF_OFFICER', 'SECOND_OFFICER', 'THIRD_OFFICER',
+    'CHIEF_ENGINEER', 'FIRST_ENGINEER', 'SECOND_ENGINEER',
+    'THIRD_ENGINEER', 'ELECTRICAL_ENGINEER',
+    'BOATSWAIN', 'ABLE_SEAMAN', 'ORDINARY_SEAMAN',
+    'NO_1_OILER', 'FITTER', 'OILER', 'DECK_CADET', 'ENGINE_CADET', 'WIPER',
+    'ELECTRICAL_TRAINING_RATING',
+    'CHIEF_COOK', 'SECOND_COOK', 'THIRD_COOK', 'SECOND_CREW_COOK', 'COOK', 'MESS_MAN', 'MESS_BOY',
+    'APPRENTICE_OFFICER', 'APPRENTICE_ENGINEER',
+    'CABIN_MANAGER', 'HOTEL_GENERAL_MANAGER', 'ASSISTANT_CABIN_MANAGER', 'FRONT_ADMIN_OFFICER',
+    'SECURITY', 'FRONT_SUPERVISOR', 'CABIN_SUPERVISOR', 'STEWARD', 'STEWARDESS',
+    'PUBLIC_BATH', 'STORE_KEEPER', 'CRUISE_STAFF', 'TAILOR', 'CARPENTER',
+    'CHIEF_LAUNDRY', 'LAUNDRY', 'HEAD_WAITER', 'WAITER', 'WAITRESS', 'PHOTOGRAPHER',
+    'MEDICAL_OFFICER', 'NURSE', 'RECEPTIONIST', 'BAR_WAITER', 'HOUSEKEEPER', 'COMMIS',
+    'CASINO_STAFF', 'BAR_TENDER', 'DISH_WASHER', 'PLUMBER', 'OTHER',
 )
 
 
@@ -29,38 +33,49 @@ def test_backend_labels_round_trip(label):
 
 
 @pytest.mark.parametrize('raw,expected', [
-    ('CAPT', 'Master'), ('C/O', 'Chief Officer (CO)'),
-    ('c . o .', 'Chief Officer (CO)'), ('Chief Mate', 'Chief Officer (CO)'),
-    ('2O', 'Second Officer (2O)'), ('2 / O', 'Second Officer (2O)'),
-    ('3/O', 'Third Officer (3O)'), ('C/E', 'Chief Engineer (CE)'),
-    ('1/E', 'First Engineer (1E)'), ('1st Engineer', 'First Engineer (1E)'),
-    ('2E', 'Second Engineer (2E)'), ('2/E', 'Second Engineer (2E)'),
-    ('3/E', 'Third Engineer (3E)'), ('E/E', 'Electrical Engineer'),
-    ('BSN', 'Boatswain (BSN)'), ('BOSUN', 'Boatswain (BSN)'),
-    ('AB', 'Able Seaman (AB)'), ('A/B', 'Able Seaman (AB)'),
-    ('ABLE SEAFARER', 'Able Seaman (AB)'), ('O/S', 'Ordinary Seaman (OS)'),
-    ('O 5', 'Ordinary Seaman (OS)'), ('O/5', 'Ordinary Seaman (OS)'), ('05', 'Ordinary Seaman (OS)'),
-    ('1/OLR', 'No.1 Oiler (1OLR)'), ('No. 1 Oiler', 'No.1 Oiler (1OLR)'),
-    ('OLR', 'Oiler (OLR)'), ('DLR', 'Oiler (OLR)'), ('FTR', 'Fitter (FTR)'),
-    ('D/C', 'Deck Cadet (DC)'), ('E/C', 'Engine Cadet (EC)'),
-    ('R/O', 'Radio Officer (RO)'), ('WIPPER', 'Wiper (WPR)'),
-    ('WPR', 'Wiper (WPR)'), ('WIPR', 'Wiper (WPR)'),
-    ('ETR', 'Electrical Rating'), ('M/M', 'Motor Man'),
-    ('CCK', 'Chief Cook (CCK)'), ('C/C', 'Chief Cook (CCK)'), ('CK', 'Cook (CK)'),
-    ('MESSMAN', 'Mess Boy'), ('A/O', 'Apprentice Officer'),
-    ('A/E', 'Apprentice Engineer'), ('SEC', 'Secretary'),
-    ('SOM', 'Senior Office Manager'), ('OM', 'Office Manager'),
-    ('Steward', 'Steward / Stewardess'), ('Stewardess', 'Steward / Stewardess'),
-    ('HD', 'Hotel Director'), ('TM', 'Team Manager'), ('CARP', 'Carpenter'),
-    ('Laundry', 'Laundary'), ('PHOTOG', 'Photographer'),
-    ('A|B', 'Able Seaman (AB)'), ('A1B', 'Able Seaman (AB)'),
-    ('A\u2191B', 'Able Seaman (AB)'), ('A \u2b06 B', 'Able Seaman (AB)'),
-    ('C|O', 'Chief Officer (CO)'), ('C1O', 'Chief Officer (CO)'),
-    ('C\u2191O', 'Chief Officer (CO)'), ('O|S', 'Ordinary Seaman (OS)'),
-    ('O1S', 'Ordinary Seaman (OS)'), ('2|O', 'Second Officer (2O)'),
-    ('2\u2191O', 'Second Officer (2O)'), ('21O', 'Second Officer (2O)'),
-    ('1|E', 'First Engineer (1E)'), ('11E', 'First Engineer (1E)'),
-    ('1E', 'First Engineer (1E)'), ('1OLR', 'No.1 Oiler (1OLR)'),
+    ('CAPT', 'MASTER'), ('C/O', 'CHIEF_OFFICER'),
+    ('c . o .', 'CHIEF_OFFICER'), ('Chief Mate', 'CHIEF_OFFICER'),
+    ('2O', 'SECOND_OFFICER'), ('2 / O', 'SECOND_OFFICER'),
+    ('3/O', 'THIRD_OFFICER'), ('C/E', 'CHIEF_ENGINEER'),
+    ('1/E', 'FIRST_ENGINEER'), ('1st Engineer', 'FIRST_ENGINEER'),
+    ('2E', 'SECOND_ENGINEER'), ('2/E', 'SECOND_ENGINEER'),
+    ('3/E', 'THIRD_ENGINEER'), ('E/E', 'ELECTRICAL_ENGINEER'),
+    ('BSN', 'BOATSWAIN'), ('BOSUN', 'BOATSWAIN'),
+    ('AB', 'ABLE_SEAMAN'), ('A/B', 'ABLE_SEAMAN'),
+    ('ABLE SEAFARER', 'ABLE_SEAMAN'), ('O/S', 'ORDINARY_SEAMAN'),
+    ('O 5', 'ORDINARY_SEAMAN'), ('O/5', 'ORDINARY_SEAMAN'), ('05', 'ORDINARY_SEAMAN'),
+    ('1/OLR', 'NO_1_OILER'), ('No. 1 Oiler', 'NO_1_OILER'),
+    ('OLR', 'OILER'), ('DLR', 'OILER'), ('FTR', 'FITTER'),
+    ('D/C', 'DECK_CADET'), ('E/C', 'ENGINE_CADET'),
+    ('R/O', 'OTHER'), ('WIPPER', 'WIPER'),
+    ('WPR', 'WIPER'), ('WIPR', 'WIPER'),
+    ('ETR', 'ELECTRICAL_TRAINING_RATING'), ('M/M', 'OTHER'),
+    ('CCK', 'CHIEF_COOK'), ('C/C', 'CHIEF_COOK'), ('CK', 'COOK'),
+    ('MESSMAN', 'MESS_MAN'), ('M/B', 'MESS_BOY'), ('A/O', 'APPRENTICE_OFFICER'),
+    ('A/E', 'APPRENTICE_ENGINEER'), ('SEC', 'OTHER'),
+    ('SOM', 'OTHER'), ('OM', 'OTHER'),
+    ('Steward', 'STEWARD'), ('Stewardess', 'STEWARDESS'),
+    ('HD', 'OTHER'), ('TM', 'OTHER'), ('CARP', 'CARPENTER'),
+    ('Laundry', 'LAUNDRY'), ('PHOTOG', 'PHOTOGRAPHER'),
+    ('A|B', 'ABLE_SEAMAN'), ('A1B', 'ABLE_SEAMAN'),
+    ('A\u2191B', 'ABLE_SEAMAN'), ('A \u2b06 B', 'ABLE_SEAMAN'),
+    ('C|O', 'CHIEF_OFFICER'), ('C1O', 'CHIEF_OFFICER'),
+    ('C\u2191O', 'CHIEF_OFFICER'), ('O|S', 'ORDINARY_SEAMAN'),
+    ('O1S', 'ORDINARY_SEAMAN'), ('2|O', 'SECOND_OFFICER'),
+    ('2\u2191O', 'SECOND_OFFICER'), ('21O', 'SECOND_OFFICER'),
+    ('1|E', 'FIRST_ENGINEER'), ('11E', 'FIRST_ENGINEER'),
+    ('1E', 'FIRST_ENGINEER'), ('1OLR', 'NO_1_OILER'),
+    ('2nd cook', 'SECOND_COOK'), ('3rd cook', 'THIRD_COOK'), ('2nd crew cook', 'SECOND_CREW_COOK'),
+    ('cabin mgr', 'CABIN_MANAGER'), ('HGM', 'HOTEL_GENERAL_MANAGER'),
+    ('asst cabin manager', 'ASSISTANT_CABIN_MANAGER'), ('front administrative officer', 'FRONT_ADMIN_OFFICER'),
+    ('security guard', 'SECURITY'), ('front desk supervisor', 'FRONT_SUPERVISOR'), ('cabin supv', 'CABIN_SUPERVISOR'),
+    ('public bath attendant', 'PUBLIC_BATH'), ('stores keeper', 'STORE_KEEPER'),
+    ('cruise activities staff', 'CRUISE_STAFF'), ('ship tailor', 'TAILOR'), ('chief laundryman', 'CHIEF_LAUNDRY'),
+    ('head dining waiter', 'HEAD_WAITER'), ('restaurant waiter', 'WAITER'), ('restaurant waitress', 'WAITRESS'),
+    ('ship doctor', 'MEDICAL_OFFICER'), ('ship nurse', 'NURSE'), ('front desk receptionist', 'RECEPTIONIST'),
+    ('bar server', 'BAR_WAITER'), ('cabin housekeeper', 'HOUSEKEEPER'), ('commis chef', 'COMMIS'),
+    ('casino dealer', 'CASINO_STAFF'), ('bartender', 'BAR_TENDER'), ('dishwasher', 'DISH_WASHER'),
+    ('ship plumber', 'PLUMBER'), ('pumpman', 'OTHER'), ('4th engineer', 'OTHER'),
 ])
 def test_rank_aliases(raw, expected):
     assert rank(raw) == expected
@@ -68,23 +83,23 @@ def test_rank_aliases(raw, expected):
 
 @pytest.mark.parametrize('separator', ['|','1','\u2191','\u2b06'])
 @pytest.mark.parametrize('slash_code,expected', [
-    ('C/O','Chief Officer (CO)'), ('2/O','Second Officer (2O)'),
-    ('3/O','Third Officer (3O)'), ('C/E','Chief Engineer (CE)'),
-    ('1/E','First Engineer (1E)'), ('2/E','Second Engineer (2E)'),
-    ('3/E','Third Engineer (3E)'), ('E/E','Electrical Engineer'),
-    ('B/S/N','Boatswain (BSN)'), ('A/B','Able Seaman (AB)'),
-    ('O/S','Ordinary Seaman (OS)'), ('1/OLR','No.1 Oiler (1OLR)'),
-    ('O/L/R','Oiler (OLR)'), ('F/T/R','Fitter (FTR)'),
-    ('D/C','Deck Cadet (DC)'), ('E/C','Engine Cadet (EC)'),
-    ('R/O','Radio Officer (RO)'), ('W/P/R','Wiper (WPR)'),
-    ('E/T/R','Electrical Rating'), ('M/M','Motor Man'),
-    ('C/C/K','Chief Cook (CCK)'), ('C/K','Cook (CK)'),
-    ('M/B','Mess Boy'), ('A/O','Apprentice Officer'),
-    ('A/E','Apprentice Engineer'), ('S/E/C','Secretary'),
-    ('S/O/M','Senior Office Manager'), ('O/M','Office Manager'),
-    ('S/T/W/D','Steward / Stewardess'), ('H/D','Hotel Director'),
-    ('T/M','Team Manager'), ('C/A/R/P','Carpenter'),
-    ('P/H/O/T/O/G','Photographer'),
+    ('C/O','CHIEF_OFFICER'), ('2/O','SECOND_OFFICER'),
+    ('3/O','THIRD_OFFICER'), ('C/E','CHIEF_ENGINEER'),
+    ('1/E','FIRST_ENGINEER'), ('2/E','SECOND_ENGINEER'),
+    ('3/E','THIRD_ENGINEER'), ('E/E','ELECTRICAL_ENGINEER'),
+    ('B/S/N','BOATSWAIN'), ('A/B','ABLE_SEAMAN'),
+    ('O/S','ORDINARY_SEAMAN'), ('1/OLR','NO_1_OILER'),
+    ('O/L/R','OILER'), ('F/T/R','FITTER'),
+    ('D/C','DECK_CADET'), ('E/C','ENGINE_CADET'),
+    ('R/O','OTHER'), ('W/P/R','WIPER'),
+    ('E/T/R','ELECTRICAL_TRAINING_RATING'), ('M/M','OTHER'),
+    ('C/C/K','CHIEF_COOK'), ('C/K','COOK'),
+    ('M/B','MESS_BOY'), ('A/O','APPRENTICE_OFFICER'),
+    ('A/E','APPRENTICE_ENGINEER'), ('S/E/C','OTHER'),
+    ('S/O/M','OTHER'), ('O/M','OTHER'),
+    ('S/T/W/D','STEWARD'), ('H/D','OTHER'),
+    ('T/M','OTHER'), ('C/A/R/P','CARPENTER'),
+    ('P/H/O/T/O/G','PHOTOGRAPHER'),
 ])
 def test_ocr_slash_substitutions_apply_to_all_rank_codes(separator,slash_code,expected):
     assert rank(slash_code.replace('/',separator)) == expected
@@ -100,15 +115,14 @@ def test_blank_or_unreadable_ranks_are_null(raw):
 
 
 @pytest.mark.parametrize('raw', [
-    'Bar Waiter', 'Assistant Bar Waiter', 'officer', 'engineer', 'O1R',
+    'Assistant Bar Waiter', 'officer', 'engineer', 'O1R',
     'AB / OS', 'Chief Officer (2O)', 'possibly nonsense', 'unlisted hotel rank',
-    'Bar1Waiter',
 ])
-def test_readable_unknown_ranks_pass_through(raw):
-    assert rank(raw) == raw
+def test_unrecognized_text_is_null(raw):
+    assert rank(raw) is None
 
 
-def test_unknown_rank_is_null_in_personal_field_and_preserved_in_experience():
+def test_enum_rank_is_used_in_personal_and_experience_fields():
     result=normalize({
         'forms':[{'key':'Rank','value':'Bar Waiter'}], 'lines':[],
         'tables':[{'rows':[
@@ -117,14 +131,14 @@ def test_unknown_rank_is_null_in_personal_field_and_preserved_in_experience():
             ['MV TWO','A1B','200'],
         ]}],
     })
-    assert result['rank'] is None
-    assert [e['rankPosition'] for e in result['experience']]==['Bar Waiter','Able Seaman (AB)']
+    assert result['rank'] == 'BAR_WAITER'
+    assert [e['rankPosition'] for e in result['experience']]==['BAR_WAITER','ABLE_SEAMAN']
 
 
 @pytest.mark.parametrize(('raw_rank', 'raw_birthplace', 'expected_rank', 'expected_birthplace'), [
-    ('3E Thannatbin', '1986,10,15', 'Third Engineer (3E)', 'Thannatbin'),
-    ('Second Engineer New Yangon', None, 'Second Engineer (2E)', 'New Yangon'),
-    ('3E Thannatbin', 'Yangon', 'Third Engineer (3E)', 'Yangon'),
+    ('3E Thannatbin', '1986,10,15', 'THIRD_ENGINEER', 'Thannatbin'),
+    ('Second Engineer New Yangon', None, 'SECOND_ENGINEER', 'New Yangon'),
+    ('3E Thannatbin', 'Yangon', 'THIRD_ENGINEER', 'Yangon'),
     ('AB / OS', 'Yangon', None, 'Yangon'),
     ('Thannatbin', None, None, None),
 ])
@@ -148,9 +162,9 @@ def test_personal_and_experience_use_backend_ranks_and_safe_dittos():
         ]}],
     }
     result = normalize(parsed)
-    assert result['rank'] == 'Chief Officer (CO)'
+    assert result['rank'] == 'CHIEF_OFFICER'
     assert [e['rankPosition'] for e in result['experience']] == [
-        'Able Seaman (AB)', None, 'Second Engineer (2E)', 'Second Engineer (2E)',
+        'ABLE_SEAMAN', None, 'SECOND_ENGINEER', 'SECOND_ENGINEER',
     ]
     parsed['forms'][0]['value'] = 'unreadable'
     assert normalize(parsed)['rank'] is None

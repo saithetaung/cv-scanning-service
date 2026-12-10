@@ -5,9 +5,9 @@ from app.cv.ranks import RANK_VALUES
 from app.cv.parser import parse_pages
 
 def test_rank_mapping():
-    assert rank('WPR')=='Wiper (WPR)'
-    assert rank('WIPR')=='Wiper (WPR)'
-    assert rank('possibly nonsense')=='possibly nonsense'
+    assert rank('WPR')=='WIPER'
+    assert rank('WIPR')=='WIPER'
+    assert rank('possibly nonsense') is None
 
 def test_forms_extraction():
     parsed={'forms':[{'key':'Full Name','value':'Aung Aung'}], 'tables':[], 'lines':[]}
@@ -28,7 +28,7 @@ def test_recovers_chief_officer_from_birthplace_spillover(rank_value, birthplace
         {'key': 'Place of Birth', 'value': birthplace},
     ], 'lines': [], 'tables': []}
     result = normalize(parsed)
-    assert result['rank'] == 'Chief Officer (CO)'
+    assert result['rank'] == 'CHIEF_OFFICER'
     assert result['placeOfBirth'] == 'YANGON'
 
 
@@ -42,10 +42,10 @@ def test_birthplace_spillover_recovers_each_supported_rank(rank_label):
 
 
 @pytest.mark.parametrize(('rank_value', 'birthplace', 'expected_rank', 'expected_place'), [
-    ('', 'YANGON.A/B', 'Able Seaman (AB)', 'YANGON'),
-    ('', 'YANGON WPR', 'Wiper (WPR)', 'YANGON'),
+    ('', 'YANGON.A/B', 'ABLE_SEAMAN', 'YANGON'),
+    ('', 'YANGON WPR', 'WIPER', 'YANGON'),
     ('', 'Port Said', None, 'Port Said'),
-    ('Master', 'YANGON A/B', 'Master', 'YANGON A/B'),
+    ('MASTER', 'YANGON A/B', 'MASTER', 'YANGON A/B'),
 ])
 def test_birthplace_spillover_with_codes_and_conflicting_ranks(rank_value, birthplace, expected_rank, expected_place):
     parsed = {'forms': [
@@ -57,7 +57,7 @@ def test_birthplace_spillover_with_codes_and_conflicting_ranks(rank_value, birth
 
 
 @pytest.mark.parametrize(('word', 'expected'), [
-    ('c/p', 'Chief Officer (CO)'), ('A/B', 'Able Seaman (AB)'), ('WPR', 'Wiper (WPR)'),
+    ('c/p', 'CHIEF_OFFICER'), ('A/B', 'ABLE_SEAMAN'), ('WPR', 'WIPER'),
 ])
 def test_rank_uses_word_geometry_when_ocr_merges_rank_and_birthplace(word, expected):
     blocks = [
@@ -278,7 +278,7 @@ def test_qualification_repairs_observed_dkp_prefix_variants():
         ['OTHER', 'KP99999', '25.Jun-2026'],
     ]}]}
     result = normalize(parsed)
-    assert result['rank'] == 'Ordinary Seaman (OS)'
+    assert result['rank'] == 'ORDINARY_SEAMAN'
     assert [q['licenseNumber'] for q in result['qualifications']] == ['DKP122567'] * 4 + ['KP99999']
 
 
@@ -403,7 +403,7 @@ def test_sea_service_table():
         ['NAME OF VESSEL','RANK','KIND OF SHIP','GRT','SIGN ON','SIGN OFF'],
         ['MV HANTHAR','WPR','Bulk','6522','01/01/2024','30/05/2024']]}]}
     out=normalize(parsed)['experience'][0]
-    assert out['rankPosition']=='Wiper (WPR)'
+    assert out['rankPosition']=='WIPER'
     assert out['vesselName']=='MV HANTHAR'
     assert out['startDate']=='2024-01-01'
 
@@ -507,7 +507,7 @@ def test_experience_ditto_marks_take_value_from_previous_vessel():
     # Rank is a ditto column: a ditto rank takes the row above.
     rank_rows={'rows':[['NAME OF VESSEL','RANK','G.R.T'],['MV A','OLR','1'],['MV B','n -','2'],['MV C','A/B','3']]}
     ranks=[e['rankPosition'] for e in normalize({'forms':[],'lines':[],'tables':[rank_rows]})['experience']]
-    assert ranks==['Oiler (OLR)','Oiler (OLR)','Able Seaman (AB)']
+    assert ranks==['OILER','OILER','ABLE_SEAMAN']
 
 
 def test_owner_myanmar_agent_column_is_company_name():
@@ -529,7 +529,7 @@ def test_ocr_rank_header_and_oiler_abbreviations_are_mapped():
         ['MV ONE','OLR','35906','23-12-2023'],
         ['MV TWO','DLR','25388','19-02-2023']]}]}
     out=normalize(parsed)['experience']
-    assert [e['rankPosition'] for e in out]==['Oiler (OLR)','Oiler (OLR)']
+    assert [e['rankPosition'] for e in out]==['OILER','OILER']
 
 
 def test_sign_on_and_sign_off_in_one_cell_are_split():
@@ -604,7 +604,7 @@ def test_non_latin_ocr_junk_is_dropped_from_experience_columns_except_rank_and_c
     out=normalize(parsed)['experience']
     assert out[0]['vesselRoute'] is None and out[0]['officer'] is None
     assert out[1]['vesselRoute']=='Singapore' and out[1]['officer']=='Chief'
-    assert [e['rankPosition'] for e in out]==['Able Seaman (AB)','Able Seaman (AB)']
+    assert [e['rankPosition'] for e in out]==['ABLE_SEAMAN','ABLE_SEAMAN']
 
 
 def test_sign_dates_with_comma_and_missing_separator_are_split_and_parsed():

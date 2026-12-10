@@ -16,6 +16,7 @@ from . import jobs
 from .storage import store_pdf,load_json
 from .pdf_processor import page_count
 from .normalizer import child_count_text
+from .ranks import rank
 
 @asynccontextmanager
 async def lifespan(_app):
@@ -107,8 +108,12 @@ def result(result_id:str):
     try:
         payload = load_json(record['batch_id'],record['document_id'])
     except FileNotFoundError:raise CVHTTPError(503,'RESULT_UNAVAILABLE','Result file temporarily unavailable')
-    payload['extractedData'].setdefault('religion', None)
-    payload['extractedData']['noOfChild'] = child_count_text(payload['extractedData'].get('noOfChild'))
+    extracted = payload['extractedData']
+    extracted.setdefault('religion', None)
+    extracted['noOfChild'] = child_count_text(extracted.get('noOfChild'))
+    extracted['rank'] = rank(extracted.get('rank'))
+    for experience in extracted.get('experience', []):
+        experience['rankPosition'] = rank(experience.get('rankPosition'))
     return payload
 
 @app.post('/api/v1/cv/batches/{batch_id}/documents/{document_id}/retry')

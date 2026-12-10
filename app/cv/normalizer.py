@@ -1,4 +1,4 @@
-"""Conservative CV mapping; known ranks use backend labels, readable new ranks pass through."""
+"""Conservative CV mapping using the backend rank enum."""
 import re
 from datetime import datetime
 from .parser import parse_pages
@@ -423,8 +423,7 @@ def _split_sign_dates(e):
 def _personal_rank(value):
     if value and re.fullmatch(r'c\s*/\s*p\.?', value, re.IGNORECASE):
         value = 'C/O'
-    recognized = rank(value)
-    return recognized if recognized in RANK_VALUES else None
+    return rank(value)
 
 
 def _recover_rank_prefix(data, rank_text):

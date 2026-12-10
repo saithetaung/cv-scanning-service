@@ -1,49 +1,75 @@
-"""Map known ranks to backend labels; preserve readable new ranks for UI review."""
+"""Map OCR rank names and codes to the backend rank enum."""
 import re
 
 
-# Labels must match the backend exactly, including its spelling of "Laundary".
 _RANKS = (
-    ('Master', ('captain', 'capt', 'ship master')),
-    ('Chief Officer (CO)', ('chief mate', 'first officer', '1st officer', '1O', 'C/O', '1/O', 'cheif officer')),
-    ('Second Officer (2O)', ('second mate', '2nd officer', '2nd mate')),
-    ('Third Officer (3O)', ('third mate', '3rd officer', '3rd mate')),
-    ('Chief Engineer (CE)', ('chief eng', 'C/E', 'cheif engineer')),
-    ('First Engineer (1E)', ('first eng', '1st engineer', '1st eng')),
-    ('Second Engineer (2E)', ('second eng', '2nd engineer', '2nd eng')),
-    ('Third Engineer (3E)', ('third eng', '3rd engineer', '3rd eng')),
-    ('Electrical Engineer', ('electrical eng', 'electric engineer', 'electrical officer', 'electro technical officer', 'ETO', 'E/E')),
-    ('Boatswain (BSN)', ('bosun', 'bos n', "bos'n", 'boatswan')),
-    ('Able Seaman (AB)', ('able seafarer', 'able bodied seaman', 'able bodied seafarer')),
-    ('Ordinary Seaman (OS)', ('ordinary seafarer', 'O 5', '05')),
-    ('No.1 Oiler (1OLR)', ('no 1 oiler', 'number one oiler', 'no one oiler', 'first oiler', '1st oiler', '1 oiler')),
-    ('Oiler (OLR)', ('DLR',)),  # Observed OCR transcription of OLR.
-    ('Fitter (FTR)', ()),
-    ('Deck Cadet (DC)', ()),
-    ('Engine Cadet (EC)', ('engineering cadet',)),
-    ('Radio Officer (RO)', ('radio operator',)),
-    ('Wiper (WPR)', ('wipper', 'wipr')),
-    ('Electrical Rating', ('electric rating', 'electro technical rating', 'ETR')),
-    ('Motor Man', ('motorman', 'M/M')),
-    ('Chief Cook (CCK)', ('C/C',)),
-    ('Cook (CK)', ()),
-    ('Mess Boy', ('messboy', 'messman', 'mess man', 'M/B')),
-    ('Apprentice Officer', ('A/O',)),
-    ('Apprentice Engineer', ('A/E',)),
-    ('Secretary', ('SEC',)),
-    ('Senior Office Manager', ('SOM',)),
-    ('Office Manager', ('OM',)),
-    ('Steward / Stewardess', ('steward', 'stewardess', 'STWD')),
-    ('Hotel Director', ('HD',)),
-    ('Team Manager', ('TM',)),
-    ('Carpenter', ('CARP',)),
-    ('Laundary', ('laundry', 'laundryman', 'laundry man')),
-    ('Photographer', ('PHOTOG',)),
+    ('MASTER', ('captain', 'capt', 'ship master')),
+    ('CHIEF_OFFICER', ('Chief Officer (CO)', 'CO', 'chief mate', 'first officer', '1st officer', '1O', 'cheif officer')),
+    ('SECOND_OFFICER', ('Second Officer (2O)', '2O', 'second mate', '2nd officer', '2nd mate')),
+    ('THIRD_OFFICER', ('Third Officer (3O)', '3O', 'third mate', '3rd officer', '3rd mate')),
+    ('CHIEF_ENGINEER', ('Chief Engineer (CE)', 'CE', 'chief eng', 'cheif engineer')),
+    ('FIRST_ENGINEER', ('First Engineer (1E)', '1E', 'first eng', '1st engineer', '1st eng')),
+    ('SECOND_ENGINEER', ('Second Engineer (2E)', '2E', 'second eng', '2nd engineer', '2nd eng')),
+    ('THIRD_ENGINEER', ('Third Engineer (3E)', '3E', 'third eng', '3rd engineer', '3rd eng')),
+    ('ELECTRICAL_ENGINEER', ('electrical eng', 'electric engineer', 'electrical officer', 'electro technical officer', 'ETO', 'E/E')),
+    ('BOATSWAIN', ('Boatswain (BSN)', 'BSN', 'bosun', 'bos n', "bos'n", 'boatswan')),
+    ('ABLE_SEAMAN', ('Able Seaman (AB)', 'AB', 'able seafarer', 'able bodied seaman', 'able bodied seafarer')),
+    ('ORDINARY_SEAMAN', ('Ordinary Seaman (OS)', 'OS', 'ordinary seafarer', 'O 5', '05')),
+    ('NO_1_OILER', ('No.1 Oiler (1OLR)', '1OLR', 'number one oiler', 'no one oiler', 'first oiler', '1st oiler', '1 oiler')),
+    ('FITTER', ('Fitter (FTR)', 'FTR')),
+    ('OILER', ('Oiler (OLR)', 'OLR', 'DLR')),
+    ('DECK_CADET', ('Deck Cadet (DC)', 'DC')),
+    ('ENGINE_CADET', ('Engine Cadet (EC)', 'EC', 'engineering cadet')),
+    ('WIPER', ('Wiper (WPR)', 'WPR', 'wipper', 'wipr')),
+    ('ELECTRICAL_TRAINING_RATING', ('Electrical Rating', 'electric rating', 'electro technical rating', 'ETR', 'electrical trainee rating')),
+    ('CHIEF_COOK', ('Chief Cook (CCK)', 'CCK', 'C/C')),
+    ('SECOND_COOK', ('2nd cook', '2 cook', 'cook 2')),
+    ('THIRD_COOK', ('3rd cook', '3 cook', 'cook 3')),
+    ('SECOND_CREW_COOK', ('2nd crew cook', '2 crew cook', 'crew cook 2')),
+    ('COOK', ('Cook (CK)', 'CK')),
+    ('MESS_MAN', ('mess attendant',)),
+    ('MESS_BOY', ('M/B',)),
+    ('APPRENTICE_OFFICER', ('A/O', 'apprentice deck officer')),
+    ('APPRENTICE_ENGINEER', ('A/E', 'engineering apprentice')),
+    ('CABIN_MANAGER', ('cabin mgr',)),
+    ('HOTEL_GENERAL_MANAGER', ('HGM', 'hotel general mgr', 'general hotel manager')),
+    ('ASSISTANT_CABIN_MANAGER', ('asst cabin manager', 'assistant cabin mgr')),
+    ('FRONT_ADMIN_OFFICER', ('front administrative officer', 'front admin off')),
+    ('SECURITY', ('security guard', 'security officer', 'ship security officer')),
+    ('FRONT_SUPERVISOR', ('front desk supervisor', 'front office supervisor', 'front supv')),
+    ('CABIN_SUPERVISOR', ('cabin supv',)),
+    ('STEWARD', ('STWD', 'Steward / Stewardess')),
+    ('STEWARDESS', ('ship stewardess',)),
+    ('PUBLIC_BATH', ('public bath attendant', 'public bathroom attendant')),
+    ('STORE_KEEPER', ('stores keeper', 'store room keeper')),
+    ('CRUISE_STAFF', ('cruise activities staff',)),
+    ('TAILOR', ('ship tailor',)),
+    ('CARPENTER', ('CARP', 'ship carpenter')),
+    ('CHIEF_LAUNDRY', ('chief laundryman', 'chief laundry attendant', 'laundry chief')),
+    ('LAUNDRY', ('Laundary', 'laundryman', 'laundry attendant', 'laundry worker')),
+    ('HEAD_WAITER', ('head dining waiter',)),
+    ('WAITER', ('dining room waiter', 'restaurant waiter')),
+    ('WAITRESS', ('dining room waitress', 'restaurant waitress')),
+    ('PHOTOGRAPHER', ('PHOTOG', 'ship photographer')),
+    ('MEDICAL_OFFICER', ('ship doctor', 'ship physician', 'ship medical officer')),
+    ('NURSE', ('ship nurse', 'registered nurse', 'RN')),
+    ('RECEPTIONIST', ('front desk receptionist', 'reception clerk')),
+    ('BAR_WAITER', ('bar server',)),
+    ('HOUSEKEEPER', ('ship housekeeper', 'cabin housekeeper')),
+    ('COMMIS', ('commis chef', 'commis cook')),
+    ('CASINO_STAFF', ('casino attendant', 'casino dealer', 'croupier')),
+    ('BAR_TENDER', ('bar keeper', 'barman', 'barmaid')),
+    ('DISH_WASHER', ('dishwashing attendant', 'dish washer attendant')),
+    ('PLUMBER', ('ship plumber', 'marine plumber')),
+    ('OTHER', ('Radio Officer (RO)', 'radio officer', 'radio operator', 'R/O',
+               'motor man', 'M/M', 'pumpman', 'donkeyman', 'chief steward',
+               'fourth engineer', '4th engineer', '4E', 'junior engineer', 'purser',
+               'Secretary', 'SEC', 'Senior Office Manager', 'SOM',
+               'Office Manager', 'OM', 'Hotel Director', 'HD', 'Team Manager', 'TM')),
 )
 
 
 def _key(value):
-    # Do not turn unreadable/non-Latin fragments into a valid short code.
     if re.search(r"[^a-zA-Z0-9\s./()&'_\-]", value):
         return None
     return re.sub(r'[^a-z0-9]', '', value.lower())
@@ -54,9 +80,7 @@ RANK_VALUES = tuple(label for label, _ in _RANKS)
 OCR_SLASH_SEPARATOR = re.compile(r'(?<=[A-Za-z0-9])\s*[|1\u2191\u2b06]\s*(?=[A-Za-z])')
 RANK_ALIASES = {}
 for _label, _aliases in _RANKS:
-    _title = _label.split(' (')[0]
-    _code = re.search(r'\(([^)]+)\)$', _label)
-    for _alias in (_label, _title, *_aliases, *([_code.group(1)] if _code else [])):
+    for _alias in (_label, *_aliases):
         _normalized = _key(_alias)
         if _normalized in RANK_ALIASES and RANK_ALIASES[_normalized] != _label:
             raise ValueError(f'Ambiguous rank alias: {_alias}')
@@ -64,25 +88,11 @@ for _label, _aliases in _RANKS:
 
 
 def rank(value):
-    """Match a complete name/code, ignoring case, spacing, dots and slashes.
-
-    OCR slash substitutions are accepted only when they resolve to a known code.
-    Readable new ranks pass through; blanks, placeholders and OCR junk are None.
-    """
+    """Return the enum for a recognized rank or None for unrecognized text."""
     if not isinstance(value, str) or not value.strip():
         return None
-    raw=value.strip()
-    known=RANK_ALIASES.get(_key(raw))
-    if known:return known
-    # A/B may be read as A|B, A1B or A↑B. Do not replace genuine
-    # leading digits in 1E / 1OLR, or rewrite an unrecognized job title.
-    repaired=OCR_SLASH_SEPARATOR.sub('/',raw)
-    if repaired != raw:
-        known=RANK_ALIASES.get(_key(repaired))
-        if known:return known
-    placeholder=re.sub(r'[\s./_-]+','',raw.lower())
-    if placeholder in {'unknown','unreadable','illegible','na','none','null','nil','notavailable','notapplicable'}:
-        return None
-    if _key(raw) is None or len(re.findall(r'[A-Za-z]',raw))<2:
-        return None
-    return raw
+    raw = value.strip()
+    known = RANK_ALIASES.get(_key(raw))
+    if known:
+        return known
+    return RANK_ALIASES.get(_key(OCR_SLASH_SEPARATOR.sub('/', raw)))

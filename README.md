@@ -149,7 +149,7 @@ python -m pytest tests/cv -q
 
 ## Follow-up before go-live
 
-1. Keep the backend rank labels in `app/cv/ranks.py` synchronized with backend changes and obtain optional certificate master data. Both `rank` and `experience[].rankPosition` normalize known ranks to exact labels (for example, `A/B` becomes `Able Seaman (AB)` and `2/E` becomes `Second Engineer (2E)`). Case, spacing, dots, and slash variants are accepted, including OCR substitutions such as `A|B`, `A1B`, and `A\u2191B`. Readable new ranks such as `Bar Waiter` pass through for UI review. Blank values, missing-value placeholders, and obvious unreadable OCR fragments return `null`; readability is heuristic, so alphabetic gibberish can still pass through. The backend spelling `Laundary` is preserved exactly.
+1. Keep the rank enum in `app/cv/ranks.py` synchronized with the backend and obtain optional certificate master data. Both `rank` and `experience[].rankPosition` return enum values such as `ABLE_SEAMAN` for `A/B` and `SECOND_ENGINEER` for `2/E`. Known roles outside the enum, such as Pumpman and Radio Officer, return `OTHER`. Blank or unrecognized rank text returns `null`.
 2. Test actual `test-1.jpg` and `test-2.jpg` **as a combined PDF**. A scanned CV may use multi-row table headers or handwriting not reconstructed perfectly by the simple parser. Refine mapping using real Textract JSON and manually reviewed ground truth.
 3. Add integration tests mocking Textract and fault isolation tests stopping certificate app while CV API and worker remain available.
 4. Confirm format and required business enums with UI team.

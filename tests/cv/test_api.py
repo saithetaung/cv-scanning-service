@@ -52,8 +52,15 @@ def test_single_upload_and_result_without_auth(tmp_path, monkeypatch):
         storage.save_json(batch_id, document_id, saved)
         assert client.get(f'/api/v1/cv/results/{result_id}').json()['extractedData']['noOfChild'] == '2'
         saved['extractedData']['noOfChild'] = '*'
+        saved['extractedData']['rank'] = 'Chief Officer (CO)'
+        saved['extractedData']['experience'] = [
+            {'rankPosition': 'Bar Waiter'}, {'rankPosition': 'Radio Officer (RO)'},
+        ]
         storage.save_json(batch_id, document_id, saved)
-        assert client.get(f'/api/v1/cv/results/{result_id}').json()['extractedData']['noOfChild'] is None
+        legacy = client.get(f'/api/v1/cv/results/{result_id}').json()['extractedData']
+        assert legacy['noOfChild'] is None
+        assert legacy['rank'] == 'CHIEF_OFFICER'
+        assert [row['rankPosition'] for row in legacy['experience']] == ['BAR_WAITER', 'OTHER']
 
 
 def test_batch_history_and_document_error_codes(tmp_path, monkeypatch):
