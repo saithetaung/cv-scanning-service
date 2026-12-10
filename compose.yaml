@@ -1,0 +1,42 @@
+x-cv-service: &cv-service
+  build:
+    context: .
+    dockerfile: Dockerfile.cv
+  image: cv-scanning-service:local
+  init: true
+  restart: unless-stopped
+  volumes:
+    - cv_data:/cv_data
+  environment:
+    CV_ALLOWED_ORIGINS: "${CV_ALLOWED_ORIGINS:-}"
+    CV_AWS_REGION: "${CV_AWS_REGION:-ap-northeast-2}"
+    CV_MAX_FILES: "${CV_MAX_FILES:-20}"
+    CV_MAX_FILE_MB: "${CV_MAX_FILE_MB:-15}"
+    CV_MAX_PAGES: "${CV_MAX_PAGES:-5}"
+    CV_WORKERS: "${CV_WORKERS:-3}"
+    CV_TEXTRACT_TPS: "${CV_TEXTRACT_TPS:-1}"
+    CV_RETENTION_HOURS: "${CV_RETENTION_HOURS:-72}"
+
+services:
+  cv-api:
+    <<: *cv-service
+    ports:
+      - "127.0.0.1:8001:8001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8001/health', timeout=2).close()"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  cv-worker:
+    <<: *cv-service
+    command: ["python", "-m", "app.cv.worker", "run"]
+    stop_signal: SIGINT
+    stop_grace_period: 2m
+    depends_on:
+      cv-api:
+        condition: service_healthy
+
+volumes:
+  cv_data:

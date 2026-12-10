@@ -20,7 +20,7 @@ The CV service uses local storage and AWS Textract.
    ```powershell
    python -m venv .venv-cv
    .\.venv-cv\Scripts\Activate.ps1
-   pip install -r requirements-cv.txt
+   pip install -r requirements-cv-dev.txt
    ```
 
 3. Authenticate to AWS using your existing terminal login (no access keys or AWS credentials in `.env`):
@@ -30,7 +30,9 @@ The CV service uses local storage and AWS Textract.
    aws sts get-caller-identity
    ```
 
-   `boto3` automatically uses the AWS SDK credential provider chain; `botocore[crt]` is included in `requirements-cv.txt` for AWS login support. If you use a named profile, set `AWS_PROFILE` in both terminal sessions. The AWS login credentials must be available to **both** the API process and the CV worker. For deployment use a workload IAM role rather than an interactive login.
+   The development requirements support interactive AWS login. If you use a
+   named profile, set `AWS_PROFILE` in the worker terminal. The worker makes
+   the Textract calls. EC2 uses its instance role instead.
 
    The CV API and worker load application settings from `.env` in the
    repository root. Shell environment variables take precedence. For local
@@ -121,13 +123,62 @@ python -m app.cv.worker cleanup
 
 Do not run cleanup before users finish review. Adjust `CV_RETENTION_HOURS` as appropriate. The queue metadata and results both reside on the local persistent volume; back up or encrypt it according to your security requirements.
 
+## Deploy on EC2
+
+The Compose deployment runs one API container and one worker container on the
+same instance. Both use the `cv_data` volume for SQLite, uploaded PDFs, and
+result JSON. Keep the Docker volume on encrypted persistent storage and
+back it up. Run one worker service per volume.
+
+1. Attach the instance profile with `textract:AnalyzeDocument` permission in
+   the configured Textract region. The SDK discovers the instance role
+   automatically. The deployment does not require the AWS CLI, `aws login`, or
+   AWS access keys. The worker needs outbound HTTPS to Textract. In Docker
+   bridge networking with IMDSv2 required, set the instance metadata response
+   hop limit to 2. [Boto3 credential chain](https://docs.aws.amazon.com/boto3/latest/guide/credentials.html)
+   [EC2 container metadata settings](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/configuring-IMDS-new-instances.html)
+2. Copy `.env.cv.example` to `.env` if you need overrides. Set
+   `CV_ALLOWED_ORIGINS` to the exact HTTPS frontend origin or a comma-separated
+   list when the frontend uses a separate origin. Leave it empty for
+   same-origin routing. Textract defaults to Seoul (`ap-northeast-2`).
+3. Start both services and verify the API from the EC2 host.
+
+   ```bash
+   docker compose up -d --build
+   docker compose ps
+   curl --fail http://127.0.0.1:8001/health
+   docker compose logs --tail 100 cv-worker
+   ```
+
+### Frontend on the same EC2 instance
+
+Serve the frontend and CV endpoints under the same HTTPS origin. The frontend
+can use relative URLs such as `/api/v1/cv/batches` and
+`/api/v1/cv/batches/{batch_id}/results` with `CV_ALLOWED_ORIGINS` left empty.
+
+Compose publishes the API on `127.0.0.1:8001`. If the frontend's existing HTTPS
+reverse proxy runs on the EC2 host, add this location to its authenticated
+server configuration. The upstream URL preserves the full API path.
+
+```nginx
+location /api/v1/cv/ {
+    proxy_pass http://127.0.0.1:8001;
+}
+```
+
+If the proxy runs in a container, attach it to the CV Compose network and use
+`http://cv-api:8001` as the upstream. Apply the frontend's existing access
+controls to the CV route. The CV API uses one shared workspace, so users with
+access share its batch history. Verify API availability with `/health` from the
+EC2 host, then verify the worker's instance role with a synthetic PDF.
+
 ## Production caveats
 
 - **Local access:** The CV API uses a single local workspace. Bind it to `127.0.0.1` for Postman testing. A shared deployment needs authentication and a server-verified tenant identity.
 - **Fault isolation:** CV API and worker are separate processes from `app.api:app` (certificate app), so certificate startup/import failure does not block CV. Do not import `app.api` or certificate OCR modules from `app.cv`.
 - **Queue topology:** Run one dedicated CV worker process per SQLite data directory (a lock prevents duplicate worker instances). The worker uses threads inside the process. For multiple servers, migrate to shared storage and a distributed queue.
 - **AWS TPS:** The module uses a process-local Textract throttle, starting at `CV_TEXTRACT_TPS=1`. Verify Seoul-region account quotas; change only if your granted quota permits. AWS SDK retry may cause a repeated billable request after ambiguous errors.
-- **AWS security:** Ask DevOps for `textract:AnalyzeDocument` in `ap-northeast-2`; no S3 permission is needed for this CV pipeline.
+- **AWS security:** The worker submits rendered pages directly to Textract, so it requires no S3 permissions.
 - **Input:** Enforce ingress/proxy total upload size as well as per-file limit; block malware where applicable. PDFs are rendered in memory into JPEGs sent to Textract; source PDFs remain on disk until deletion.
 - **Operational readiness:** Configure an encrypted persistent volume, monitoring, network egress to Textract, worker supervision/restart, backup policies and HTTPS. Avoid leaking personally identifying values in logs. Workers requeue interrupted documents on restart, which can lead to duplicate Textract billing.
 - **UI review:** This API supplies preliminary OCR results only. User corrections and approved crew data belong to the existing business flow; CV service doesn't save crew records.
@@ -144,8 +195,12 @@ python -m app.cv.worker run
 ## Tests (no AWS calls)
 
 ```bash
+pip install -r requirements-cv-dev.txt
 python -m pytest tests/cv -q
 ```
+
+Tests stay in Git for pre-deployment validation. The production image excludes
+test files and test dependencies.
 
 ## Follow-up before go-live
 

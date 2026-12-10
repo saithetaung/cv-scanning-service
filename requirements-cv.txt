@@ -4,6 +4,3 @@ python-multipart
 python-dotenv
 PyMuPDF
 boto3
-pytest
-httpx
-botocore[crt]
