@@ -15,7 +15,8 @@ from .config import settings
 from . import jobs
 from .storage import store_pdf,load_json
 from .pdf_processor import page_count
-from .normalizer import child_count_text
+from .normalizer import child_count_text, normalize_religion
+from .document_names import normalize_document_name
 from .ranks import rank
 
 @asynccontextmanager
@@ -108,7 +109,9 @@ def result(result_id:str):
         payload = load_json(record['batch_id'],record['document_id'])
     except FileNotFoundError:raise CVHTTPError(503,'RESULT_UNAVAILABLE','Result file temporarily unavailable')
     extracted = payload['extractedData']
-    extracted.setdefault('religion', None)
+    extracted['religion'] = normalize_religion(extracted.get('religion'))
+    for qualification in extracted.get('qualifications', []):
+        qualification['qualificationName'] = normalize_document_name(qualification.get('qualificationName'))
     extracted['noOfChild'] = child_count_text(extracted.get('noOfChild'))
     extracted['rank'] = rank(extracted.get('rank'))
     for experience in extracted.get('experience', []):

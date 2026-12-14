@@ -1,6 +1,8 @@
 """Conservative CV mapping using the backend rank enum."""
 import re
 from datetime import datetime
+from difflib import SequenceMatcher
+from .document_names import normalize_document_name
 from .parser import parse_pages
 from .ranks import RANK_VALUES, rank
 
@@ -41,6 +43,36 @@ EXP={'vesselName':['name of vessel','vessel name','vessel'],
 
 def clean(s):
     return re.sub(r'[^a-z0-9]+',' ',str(s or '').lower()).strip()
+
+_RELIGION_ALIASES = {
+    'Buddhism': ('buddha', 'buddhist', 'y baddhiso'),
+    'Christianity': ('christian', 'chrriistan', 'catholic', 'protestant', 'roman catholic'),
+    'Islam': ('muslim', 'moslem'),
+    'Hinduism': ('hindu',),
+    'Judaism': ('jewish', 'jew'),
+    'Sikhism': ('sikh',),
+    'No Religion': ('none', 'no religious affiliation', 'nonreligious', 'non religious', 'atheist', 'atheism'),
+    'Other': (),
+}
+
+
+def normalize_religion(value):
+    text = clean(value)
+    for label, aliases in _RELIGION_ALIASES.items():
+        if text == label.lower() or text in aliases:
+            return label
+    if len(text) < 5 or not text.isalpha():
+        return None
+    scores = sorted((
+        (max(SequenceMatcher(None, text, alias).ratio() for alias in (label.lower(), *aliases)), label)
+        for label, aliases in _RELIGION_ALIASES.items()
+        if label not in {'No Religion', 'Other'}
+    ), reverse=True)
+    score, label = scores[0]
+    if score >= 0.84 and score - scores[1][0] >= 0.12:
+        return label
+    return None
+
 
 def date(value):
     if value is None:return None
@@ -469,6 +501,7 @@ def normalize(parsed):
         data['relation'] = _relationship_from_lines(parsed['lines'])
     if data['religion'] is None:
         data['religion'] = next(_adjacent_line_values(parsed['lines'], 'religion'), None)
+    data['religion'] = normalize_religion(data['religion'])
     if data['academicYear'] is None:
         data['academicYear'] = next((value for key, value in pairs if key == 'year'), None)
     data['academicYear'] = _academic_year_from_ocr(parsed, data['academicYear'])
@@ -489,7 +522,7 @@ def normalize(parsed):
                 if 'D' + re.sub(r'\s+', '', license_value).upper() in compact_licenses:
                     license_value = 'DKP' + license_value[2:]
             data['qualifications'].append({'certificateNameId':None,'category':None,
-              'qualificationName':q['qualificationName'],'expiration':None,
+              'qualificationName':normalize_document_name(q['qualificationName']),'expiration':None,
               'traningDate':date(q.get('traningDate')),'expireDate':date(q.get('expireDate')),
               'licenseNumber':license_value, 'remarks':None,
               'certificateAttachOthers':[],'fileUrl':None})

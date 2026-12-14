@@ -143,10 +143,22 @@ def test_religion_from_form_or_adjacent_line():
          'Geometry': {'BoundingBox': {'Left': .242, 'Top': .199, 'Width': .137, 'Height': .023}}},
     ]
     parsed = parse_pages([(1, {'Blocks': blocks})])
-    assert normalize(parsed)['religion'] == 'Buddhist'
+    assert normalize(parsed)['religion'] == 'Buddhism'
     parsed['forms'].append({'key': 'RELIGION :', 'value': 'Hindu'})
-    assert normalize(parsed)['religion'] == 'Hindu'
+    assert normalize(parsed)['religion'] == 'Hinduism'
     assert normalize(parse_pages([(1, {'Blocks': blocks[:2]})]))['religion'] is None
+
+
+@pytest.mark.parametrize(('raw', 'expected'), [
+    ('buddha', 'Buddhism'), ('Budhist', 'Buddhism'), ('Y BaDDhiso', 'Buddhism'),
+    ('chrriistan', 'Christianity'), ('Christain', 'Christianity'), ('Muslim', 'Islam'),
+    ('Hindu', 'Hinduism'), ('Jewish', 'Judaism'), ('Sikh', 'Sikhism'),
+    ('none', 'No Religion'), ('Other', 'Other'), ('*', None),
+    ('unknown', None), ('not Buddhist', None),
+])
+def test_religion_matches_ui_labels(raw, expected):
+    parsed = {'forms': [{'key': 'Religion', 'value': raw}], 'lines': [], 'tables': []}
+    assert normalize(parsed)['religion'] == expected
 
 
 def test_cv_measurement_labels_from_textract():

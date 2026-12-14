@@ -43,7 +43,7 @@ def test_single_upload_and_result_without_auth(tmp_path, monkeypatch):
         result = client.get(f'/api/v1/cv/results/{result_id}')
         assert result.status_code == 200
         assert result.json()['extractedData']['crewName'] == 'Test Seafarer'
-        assert result.json()['extractedData']['religion'] == 'Buddhist'
+        assert result.json()['extractedData']['religion'] == 'Buddhism'
         assert result.json()['extractedData']['academicYear'] == '2018–19 (Final)'
         document_id = status['documents'][0]['document_id']
         saved = storage.load_json(batch_id, document_id)
@@ -52,6 +52,8 @@ def test_single_upload_and_result_without_auth(tmp_path, monkeypatch):
         storage.save_json(batch_id, document_id, saved)
         assert client.get(f'/api/v1/cv/results/{result_id}').json()['extractedData']['noOfChild'] == '2'
         saved['extractedData']['noOfChild'] = '*'
+        saved['extractedData']['religion'] = 'chrriistan'
+        saved['extractedData']['qualifications'] = [{'qualificationName': 'SSA'}]
         saved['extractedData']['rank'] = 'Chief Officer (CO)'
         saved['extractedData']['experience'] = [
             {'rankPosition': 'Bar Waiter'}, {'rankPosition': 'Radio Officer (RO)'},
@@ -59,6 +61,8 @@ def test_single_upload_and_result_without_auth(tmp_path, monkeypatch):
         storage.save_json(batch_id, document_id, saved)
         legacy = client.get(f'/api/v1/cv/results/{result_id}').json()['extractedData']
         assert legacy['noOfChild'] is None
+        assert legacy['religion'] == 'Christianity'
+        assert legacy['qualifications'][0]['qualificationName'] == 'Ship Security Awareness'
         assert legacy['rank'] == 'CHIEF_OFFICER'
         assert [row['rankPosition'] for row in legacy['experience']] == ['BAR_WAITER', 'OTHER']
 
